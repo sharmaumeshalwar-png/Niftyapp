@@ -15,7 +15,7 @@ st.set_page_config(
 st.title("⚡ Bitcoin (BTC-USD) Kinematics & Universe Expansion Engine")
 st.write(
     "🎯 **1-Hour Timeframe Engine:** Continuous HAM Kinematics (Kalman Core) |"
-    " **State-Machine Lock** | **Gaussian Filtered Hubble Expansion** | **DTW Pattern Matcher**"
+    " **State-Machine Lock** | **Gaussian Filtered Hubble Expansion** | **Per-Candle DTW (+12H Est. Close)**"
 )
 
 # Sidebar Controls
@@ -38,7 +38,7 @@ dtw_window = st.sidebar.slider(
     max_value=36,
     value=12,
     step=2,
-    help="Number of recent hourly candles used to match historical shape.",
+    help="Number of candles used to match shape on each row.",
 )
 
 forecast_horizon_hr = st.sidebar.slider(
@@ -47,7 +47,7 @@ forecast_horizon_hr = st.sidebar.slider(
     max_value=24,
     value=12,
     step=1,
-    help="Forward candles evaluated strictly in past historical matches (no future leak).",
+    help="Forward horizon (default 12H) for estimated close on each candle.",
 )
 
 if st.sidebar.button("⚡ Force Refresh Engine"):
@@ -59,7 +59,7 @@ st.sidebar.success(
     "🔒 **State Lock Engine:** ACTIVE\n\n"
     "⚡ **Base HAM Core:** KALMAN FILTER ACTIVE\n\n"
     f"🔔 **Hubble Expansion Filter:** GAUSSIAN (Sigma = {gaussian_sigma})\n\n"
-    f"📐 **DTW Shape Matcher:** ACTIVE (Win={dtw_window}, +{forecast_horizon_hr}H)\n\n"
+    f"📐 **Per-Row DTW Matcher:** ACTIVE (Win={dtw_window}, +{forecast_horizon_hr}H)\n\n"
     "🌌 **Cosmic Expansion Columns:** ACTIVE"
 )
 
@@ -233,7 +233,7 @@ def z_normalize_1d(arr):
 
 
 def dtw_distance_1d(s1, s2):
-    """Computes normalized Dynamic Time Warping distance between two 1D sequences."""
+    """Normalized 1D DTW distance between two equal-length sequences."""
     a = z_normalize_1d(s1)
     b = z_normalize_1d(s2)
     n, m = len(a), len(b)
@@ -247,79 +247,75 @@ def dtw_distance_1d(s1, s2):
     return dp[n, m] / max(n + m, 1)
 
 
-def compute_dtw_forward_projection(
-    df_full,
-    feature_col="HAM_Normal",
-    window=12,
-    horizon=12,
-    top_k=15,
+def compute_per_row_dtw_estimates(
+    df_full, window=12, horizon=12, lookback_pool=400, top_k=5
 ):
     """
-    Strictly causal DTW matcher:
-    Matches the latest `window` candles against historical windows [i : i + window]
-    where `i + window + horizon <= len(df_full)` so the forward `horizon` outcome
-    is completely known in history without any lookahead/future leak.
+    For EVERY candle `t`, takes `Close`, `HAM_Normal`, and `HAM_Velocity`
+    up to candle `t` (`[t - window + 1 : t + 1]`), matches against strictly
+    historical windows whose `horizon`-step forward return is already known
+    (i.e. `cand_end + horizon <= t`), and estimates `Close` at `t + horizon`.
     """
     closes = np.asarray(df_full["Close"], dtype=float)
-    series = np.asarray(df_full[feature_col], dtype=float)
-    n_total = len(df_full)
+    ham_norm = np.asarray(df_full["HAM_Normal"], dtype=float)
+    ham_vel = np.asarray(df_full["HAM_Velocity"], dtype=float)
+    n = len(df_full)
 
-    if n_total < window + horizon + 20:
-        return None, pd.DataFrame()
+    est_close = np.full(n, np.nan, dtype=float)
+    est_pct_move = np.full(n, np.nan, dtype=float)
 
-    current_pattern = series[-window:]
-    current_close = closes[-1]
-    records = []
+    # Pre-slice windows of length `window` ending at index `idx`
+    if n < window + horizon + 5:
+        return est_close, est_pct_move
 
-    max_start_idx = n_total - window - horizon
-    for i in range(max_start_idx):
-        candidate = series[i : i + window]
-        dist = dtw_distance_1d(current_pattern, candidate)
+    w_close = np.lib.stride_tricks.sliding_window_view(closes, window)
+    w_ham = np.lib.stride_tricks.sliding_window_view(ham_norm, window)
+    w_vel = np.lib.stride_tricks.sliding_window_view(ham_vel, window)
 
-        end_win_idx = i + window - 1
-        fut_idx = end_win_idx + horizon
+    # Window `k` (0-based in sliding view) corresponds to candle `end_idx = k + window - 1`
+    for end_idx in range(window + horizon + 2, n):
+        max_valid_end = end_idx - horizon
+        min_valid_end = max(window - 1, max_valid_end - lookback_pool)
 
-        p_start = closes[end_win_idx]
-        p_end = closes[fut_idx]
-        pct_move = ((p_end - p_start) / p_start) * 100.0
-        abs_move = p_end - p_start
+        cur_c = w_close[end_idx - window + 1]
+        cur_h = w_ham[end_idx - window + 1]
+        cur_v = w_vel[end_idx - window + 1]
 
-        records.append(
-            {
-                "Match_End_Time": df_full.index[end_win_idx].strftime(
-                    "%Y-%m-%d %H:%M IST"
-                ),
-                "DTW_Distance": dist,
-                "Similarity_Score": 1.0 / (1.0 + dist),
-                f"Next_{horizon}H_Return_%": pct_move,
-                f"Next_{horizon}H_Move_$": abs_move,
-                "State_At_Match": df_full["Flip_Status"].iloc[end_win_idx],
-            }
-        )
+        dists = []
+        fut_returns = []
 
-    matches_df = pd.DataFrame(records).sort_values(
-        "DTW_Distance", ascending=True
-    )
-    top_df = matches_df.head(top_k).copy()
+        for cand_end in range(min_valid_end, max_valid_end + 1):
+            k_idx = cand_end - window + 1
+            d_c = dtw_distance_1d(cur_c, w_close[k_idx])
+            d_h = dtw_distance_1d(cur_h, w_ham[k_idx])
+            d_v = dtw_distance_1d(cur_v, w_vel[k_idx])
 
-    weights = top_df["Similarity_Score"].to_numpy()
-    weights = weights / np.sum(weights)
+            combined_dist = (0.40 * d_c) + (0.35 * d_h) + (0.25 * d_v)
+            p0 = closes[cand_end]
+            p1 = closes[cand_end + horizon]
+            ret_pct = ((p1 - p0) / p0) * 100.0
 
-    returns = top_df[f"Next_{horizon}H_Return_%"].to_numpy()
-    weighted_pct = float(np.sum(weights * returns))
-    median_pct = float(np.median(returns))
-    win_rate = float(np.mean(returns > 0.0) * 100.0)
-    proj_price = current_close * (1.0 + weighted_pct / 100.0)
+            dists.append(combined_dist)
+            fut_returns.append(ret_pct)
 
-    summary = {
-        "current_close": current_close,
-        "projected_close": proj_price,
-        "weighted_pct": weighted_pct,
-        "median_pct": median_pct,
-        "win_rate_pct": win_rate,
-        "best_dist": float(top_df["DTW_Distance"].iloc[0]),
-    }
-    return summary, top_df
+        if len(dists) == 0:
+            continue
+
+        dists_arr = np.asarray(dists, dtype=float)
+        rets_arr = np.asarray(fut_returns, dtype=float)
+
+        order = np.argsort(dists_arr)[: min(top_k, len(dists_arr))]
+        top_dists = dists_arr[order]
+        top_rets = rets_arr[order]
+
+        weights = 1.0 / (1.0 + top_dists)
+        weights = weights / np.sum(weights)
+
+        w_ret = float(np.sum(weights * top_rets))
+        est_pct_move[end_idx] = w_ret
+        est_close[end_idx] = closes[end_idx] * (1.0 + w_ret / 100.0)
+
+    return est_close, est_pct_move
 
 
 # =====================================================================
@@ -524,6 +520,17 @@ df = apply_hysteresis_state_machine(df, reversal_threshold_pct=0.20)
 # Dynamic Hints
 df = calculate_dynamic_hints(df)
 
+# Per-Row DTW Next-12H Estimated Close (using Close, HAM_Normal, HAM_Velocity)
+est_close_arr, est_pct_arr = compute_per_row_dtw_estimates(
+    df,
+    window=dtw_window,
+    horizon=forecast_horizon_hr,
+    lookback_pool=400,
+    top_k=5,
+)
+df["DTW_Est_Close_12H"] = est_close_arr
+df["DTW_Est_Move_12H_Pct"] = est_pct_arr
+
 # =====================================================================
 # DISPLAY MATRIX & METRICS
 # =====================================================================
@@ -533,6 +540,8 @@ df_predict = df.iloc[split_idx:].copy()
 
 clean_cols = [
     "Close",
+    "DTW_Est_Close_12H",
+    "DTW_Est_Move_12H_Pct",
     "HA_Close",
     "Hurst_Normal",
     "HAM_Normal",
@@ -561,13 +570,26 @@ display_df.index = display_df.index.strftime("%Y-%m-%d %H:%M IST")
 latest_candle = display_df.iloc[0]
 latest_time = display_df.index[0]
 
+# Last candle where +12H is causally available
+valid_est_rows = display_df["DTW_Est_Close_12H"].dropna()
+latest_est_val = (
+    f"${valid_est_rows.iloc[0]:,.2f}" if len(valid_est_rows) > 0 else "N/A"
+)
+latest_est_time = (
+    valid_est_rows.index[0] if len(valid_est_rows) > 0 else "N/A"
+)
+
 st.markdown(f"### 🔒 **LAST LOCKED CANDLE (IST):** `{latest_time}`")
 
 # Metrics Cards
 col1, col2, col3, col4, col5 = st.columns(5)
 col1.metric("Locked Close Price", f"${latest_candle['Close']:,.2f}")
-col2.metric("Base HAM Normal", f"{latest_candle['HAM_Normal']:.2f}")
-col3.metric("🌌 Scale Factor (a)", f"{latest_candle['HAM_Expansion_a']:.4f}")
+col2.metric(
+    f"📐 DTW Est Close (+{forecast_horizon_hr}H)",
+    latest_est_val,
+    help=f"Latest causally estimated +{forecast_horizon_hr}H close (at {latest_est_time}).",
+)
+col3.metric("Base HAM Normal", f"{latest_candle['HAM_Normal']:.2f}")
 col4.metric(
     f"🔭 Hubble Vel (σ={gaussian_sigma})",
     f"{latest_candle['HAM_Hubble_Vel_v']:.2f} km/s",
@@ -575,42 +597,6 @@ col4.metric(
 col5.metric(
     "🚀 Cosmic Accel (ä)", f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}"
 )
-
-st.divider()
-
-# =====================================================================
-# DTW HISTORICAL SHAPE PROJECTION (#5 DYNAMIC TIME WARPING)
-# =====================================================================
-st.subheader(
-    f"📐 DTW Historical Shape Matcher & Next {forecast_horizon_hr}H Empirical Projection"
-)
-dtw_summary, dtw_top_df = compute_dtw_forward_projection(
-    df,
-    feature_col="HAM_Normal",
-    window=dtw_window,
-    horizon=forecast_horizon_hr,
-    top_k=15,
-)
-
-if dtw_summary is not None:
-    d1, d2, d3, d4 = st.columns(4)
-    d1.metric(
-        f"DTW Weighted +{forecast_horizon_hr}H Move",
-        f"{dtw_summary['weighted_pct']:+.2f}%",
-        delta=f"Median: {dtw_summary['median_pct']:+.2f}%",
-    )
-    d2.metric(
-        f"DTW Projected +{forecast_horizon_hr}H Price",
-        f"${dtw_summary['projected_close']:,.2f}",
-    )
-    d3.metric(
-        "Historical +Move Hit Rate", f"{dtw_summary['win_rate_pct']:.1f}%"
-    )
-    d4.metric("Best DTW Shape Distance", f"{dtw_summary['best_dist']:.4f}")
-
-    st.dataframe(dtw_top_df, use_container_width=True, height=260)
-else:
-    st.info("Not enough candles for DTW forward projection.")
 
 st.divider()
 
@@ -623,6 +609,12 @@ st.dataframe(
     column_config={
         "Close": st.column_config.NumberColumn(
             "Close Price ($)", format="$%.2f"
+        ),
+        "DTW_Est_Close_12H": st.column_config.NumberColumn(
+            f"📐 DTW Est Close (+{forecast_horizon_hr}H)", format="$%.2f"
+        ),
+        "DTW_Est_Move_12H_Pct": st.column_config.NumberColumn(
+            f"📈 DTW Est Move (+{forecast_horizon_hr}H %)", format="%+.2f%%"
         ),
         "HA_Close": st.column_config.NumberColumn(
             "HA Close ($)", format="$%.2f"
