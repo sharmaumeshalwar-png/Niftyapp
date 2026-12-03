@@ -15,7 +15,7 @@ st.set_page_config(
 st.title("⚡ Bitcoin (BTC-USD) Kinematics & Universe Expansion Engine")
 st.write(
     "🎯 **1-Hour Timeframe Engine:** Continuous HAM Kinematics (Kalman Core) |"
-    " **State-Machine Lock** | **Gaussian Filtered Hubble Expansion**"
+    " **State-Machine Lock** | **Gaussian Filtered Hubble Expansion** | **DTW Pattern Matcher**"
 )
 
 # Sidebar Controls
@@ -31,6 +31,25 @@ gaussian_sigma = st.sidebar.slider(
     help="Gaussian bell-curve smoothing applied to Hubble Velocity.",
 )
 
+# DTW Controls (#5 Dynamic Time Warping)
+dtw_window = st.sidebar.slider(
+    "📐 DTW Pattern Window (Candles)",
+    min_value=6,
+    max_value=36,
+    value=12,
+    step=2,
+    help="Number of recent hourly candles used to match historical shape.",
+)
+
+forecast_horizon_hr = st.sidebar.slider(
+    "⏳ DTW Forward Horizon (Hours)",
+    min_value=1,
+    max_value=24,
+    value=12,
+    step=1,
+    help="Forward candles evaluated strictly in past historical matches (no future leak).",
+)
+
 if st.sidebar.button("⚡ Force Refresh Engine"):
     st.cache_data.clear()
     st.rerun()
@@ -40,6 +59,7 @@ st.sidebar.success(
     "🔒 **State Lock Engine:** ACTIVE\n\n"
     "⚡ **Base HAM Core:** KALMAN FILTER ACTIVE\n\n"
     f"🔔 **Hubble Expansion Filter:** GAUSSIAN (Sigma = {gaussian_sigma})\n\n"
+    f"📐 **DTW Shape Matcher:** ACTIVE (Win={dtw_window}, +{forecast_horizon_hr}H)\n\n"
     "🌌 **Cosmic Expansion Columns:** ACTIVE"
 )
 
@@ -202,6 +222,104 @@ def calculate_dynamic_hints(df_in):
 
     df["HAM_Hint"] = hints
     return df
+
+
+def z_normalize_1d(arr):
+    arr = np.asarray(arr, dtype=float)
+    std = np.std(arr)
+    if std < 1e-9:
+        return np.zeros_like(arr)
+    return (arr - np.mean(arr)) / std
+
+
+def dtw_distance_1d(s1, s2):
+    """Computes normalized Dynamic Time Warping distance between two 1D sequences."""
+    a = z_normalize_1d(s1)
+    b = z_normalize_1d(s2)
+    n, m = len(a), len(b)
+    dp = np.full((n + 1, m + 1), np.inf, dtype=float)
+    dp[0, 0] = 0.0
+    for i in range(1, n + 1):
+        ai = a[i - 1]
+        for j in range(1, m + 1):
+            cost = abs(ai - b[j - 1])
+            dp[i, j] = cost + min(dp[i - 1, j], dp[i, j - 1], dp[i - 1, j - 1])
+    return dp[n, m] / max(n + m, 1)
+
+
+def compute_dtw_forward_projection(
+    df_full,
+    feature_col="HAM_Normal",
+    window=12,
+    horizon=12,
+    top_k=15,
+):
+    """
+    Strictly causal DTW matcher:
+    Matches the latest `window` candles against historical windows [i : i + window]
+    where `i + window + horizon <= len(df_full)` so the forward `horizon` outcome
+    is completely known in history without any lookahead/future leak.
+    """
+    closes = np.asarray(df_full["Close"], dtype=float)
+    series = np.asarray(df_full[feature_col], dtype=float)
+    n_total = len(df_full)
+
+    if n_total < window + horizon + 20:
+        return None, pd.DataFrame()
+
+    current_pattern = series[-window:]
+    current_close = closes[-1]
+    records = []
+
+    max_start_idx = n_total - window - horizon
+    for i in range(max_start_idx):
+        candidate = series[i : i + window]
+        dist = dtw_distance_1d(current_pattern, candidate)
+
+        end_win_idx = i + window - 1
+        fut_idx = end_win_idx + horizon
+
+        p_start = closes[end_win_idx]
+        p_end = closes[fut_idx]
+        pct_move = ((p_end - p_start) / p_start) * 100.0
+        abs_move = p_end - p_start
+
+        records.append(
+            {
+                "Match_End_Time": df_full.index[end_win_idx].strftime(
+                    "%Y-%m-%d %H:%M IST"
+                ),
+                "DTW_Distance": dist,
+                "Similarity_Score": 1.0 / (1.0 + dist),
+                f"Next_{horizon}H_Return_%": pct_move,
+                f"Next_{horizon}H_Move_$": abs_move,
+                "State_At_Match": df_full["Flip_Status"].iloc[end_win_idx],
+            }
+        )
+
+    matches_df = pd.DataFrame(records).sort_values(
+        "DTW_Distance", ascending=True
+    )
+    top_df = matches_df.head(top_k).copy()
+
+    weights = top_df["Similarity_Score"].to_numpy()
+    weights = weights / np.sum(weights)
+
+    returns = top_df[f"Next_{horizon}H_Return_%"].to_numpy()
+    weighted_pct = float(np.sum(weights * returns))
+    median_pct = float(np.median(returns))
+    win_rate = float(np.mean(returns > 0.0) * 100.0)
+    proj_price = current_close * (1.0 + weighted_pct / 100.0)
+
+    summary = {
+        "current_close": current_close,
+        "projected_close": proj_price,
+        "weighted_pct": weighted_pct,
+        "median_pct": median_pct,
+        "win_rate_pct": win_rate,
+        "best_dist": float(top_df["DTW_Distance"].iloc[0]),
+    }
+    return summary, top_df
 
 
 # =====================================================================
@@ -457,6 +575,42 @@ col4.metric(
 col5.metric(
     "🚀 Cosmic Accel (ä)", f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}"
 )
+
+st.divider()
+
+# =====================================================================
+# DTW HISTORICAL SHAPE PROJECTION (#5 DYNAMIC TIME WARPING)
+# =====================================================================
+st.subheader(
+    f"📐 DTW Historical Shape Matcher & Next {forecast_horizon_hr}H Empirical Projection"
+)
+dtw_summary, dtw_top_df = compute_dtw_forward_projection(
+    df,
+    feature_col="HAM_Normal",
+    window=dtw_window,
+    horizon=forecast_horizon_hr,
+    top_k=15,
+)
+
+if dtw_summary is not None:
+    d1, d2, d3, d4 = st.columns(4)
+    d1.metric(
+        f"DTW Weighted +{forecast_horizon_hr}H Move",
+        f"{dtw_summary['weighted_pct']:+.2f}%",
+        delta=f"Median: {dtw_summary['median_pct']:+.2f}%",
+    )
+    d2.metric(
+        f"DTW Projected +{forecast_horizon_hr}H Price",
+        f"${dtw_summary['projected_close']:,.2f}",
+    )
+    d3.metric(
+        "Historical +Move Hit Rate", f"{dtw_summary['win_rate_pct']:.1f}%"
+    )
+    d4.metric("Best DTW Shape Distance", f"{dtw_summary['best_dist']:.4f}")
+
+    st.dataframe(dtw_top_df, use_container_width=True, height=260)
+else:
+    st.info("Not enough candles for DTW forward projection.")
 
 st.divider()
 
