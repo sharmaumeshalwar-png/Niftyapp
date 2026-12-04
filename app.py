@@ -7,16 +7,16 @@ from sklearn.ensemble import HistGradientBoostingClassifier
 import streamlit as st
 
 st.set_page_config(
-    page_title="BTC Sure-Signal Walk-Forward Tree Engine", layout="wide"
+    page_title="BTC Kalman + Walk-Forward Tree Probabilities", layout="wide"
 )
-st.title("⚡ Bitcoin (BTC-USD) — Selective Tree Engine (+12H Est. Close)")
+st.title("⚡ Bitcoin (BTC-USD) — Kalman + Walk-Forward Tree Engine")
 st.write(
-    "🎯 **1-Hour Timeframe:** Walk-Forward Tree + Probability Abstention Gate |"
-    " **Backtest Summary** | **Zero Future Leak** | **No Gaussian**"
+    "🎯 **1-Hour Timeframe:** Causal Kalman Base + Walk-Forward Tree |"
+    " **All Probabilities Shown** | **Strict Gate** | **Zero Future Leak** | **No Gaussian**"
 )
 
 # Sidebar Controls
-st.sidebar.header("🔄 Engine & Confidence Controls")
+st.sidebar.header("🔄 Engine & Probability Controls")
 
 forecast_horizon_hr = st.sidebar.slider(
     "⏳ Forward Horizon (Hours)",
@@ -36,12 +36,12 @@ move_threshold_pct = st.sidebar.slider(
 )
 
 min_prob_threshold = st.sidebar.slider(
-    "🔒 Minimum Sure Probability",
-    min_value=0.50,
+    "🔒 Minimum Sure Probability Gate",
+    min_value=0.40,
     max_value=0.95,
     value=0.75,
     step=0.05,
-    help="Model outputs a signal & estimated close ONLY when probability >= this value.",
+    help="Sure signal & estimated close appear ONLY when Max_Prob >= this gate. All probabilities still show on every row.",
 )
 
 days_history = st.sidebar.slider(
@@ -59,37 +59,102 @@ if st.sidebar.button("⚡ Force Refresh Engine"):
 st.sidebar.success(
     "🛡️ **Future Leak:** STRICTLY BLOCKED\n\n"
     "🚫 **Gaussian Filter:** NOT USED\n\n"
+    "⚡ **Base:** Kalman (HAM_Normal_Kalman + Close)\n\n"
     f"🔒 **Sure Gate:** p >= {min_prob_threshold:.2f}\n\n"
     f"⏳ **Horizon:** +{forecast_horizon_hr}H"
 )
 
 
 # =====================================================================
-# CAUSAL FEATURES & WALK-FORWARD SELECTIVE TREE (NO GAUSSIAN, NO LEAK)
+# STRICTLY CAUSAL KALMAN & HURST BASELINE (NO GAUSSIAN)
 # =====================================================================
-def build_causal_features(closes: np.ndarray) -> pd.DataFrame:
-    s = pd.Series(np.asarray(closes, dtype=float).flatten())
-    df_f = pd.DataFrame(index=s.index)
+def apply_kalman_filter_custom(
+    data_array, initial_p=50.0, q_val=0.0005, r_val=0.2
+):
+    arr = np.asarray(data_array, dtype=float).flatten()
+    if len(arr) == 0:
+        return np.array([])
+    x, p = arr[0], float(initial_p)
+    out = np.empty(len(arr), dtype=float)
+    for i, z in enumerate(arr):
+        p = p + q_val
+        k = p / (p + r_val)
+        x = x + k * (z - x)
+        p = (1.0 - k) * p
+        out[i] = x
+    return out
 
-    for lag in [1, 2, 3, 6, 12, 24]:
-        df_f[f"ret_{lag}h"] = s.pct_change(lag)
 
-    pct1 = s.pct_change()
+def calculate_rolling_hurst_vectorized(price_series, window=30):
+    arr = np.asarray(price_series, dtype=float).flatten()
+    s = pd.Series(arr)
+    log_ret = (
+        np.log(s / s.shift(1))
+        .replace([np.inf, -np.inf], 0.0)
+        .fillna(0.0)
+        .to_numpy()
+    )
+    hurst = np.full(len(arr), 0.5, dtype=float)
+    if len(log_ret) < window:
+        return hurst
+
+    wins = np.lib.stride_tricks.sliding_window_view(log_ret, window_shape=window)
+    means = np.mean(wins, axis=1, keepdims=True)
+    cum_dev = np.cumsum(wins - means, axis=1)
+    r_val = np.ptp(cum_dev, axis=1)
+    s_val = np.std(wins, axis=1, ddof=1) + 1e-10
+    rs = r_val / s_val
+    valid = rs > 0
+    h_calc = np.full(len(rs), 0.5, dtype=float)
+    h_calc[valid] = np.log(rs[valid]) / np.log(window)
+    hurst[window - 1 : window - 1 + len(h_calc)] = np.clip(h_calc, 0.0, 1.0)
+    return hurst
+
+
+def compute_kalman_base_series(closes):
+    c_arr = np.asarray(closes, dtype=float).flatten()
+    hurst = calculate_rolling_hurst_vectorized(c_arr, window=30)
+    kalman_price = apply_kalman_filter_custom(
+        c_arr, initial_p=50.0, q_val=0.0005, r_val=0.2
+    )
+    kalman_mom = apply_kalman_filter_custom(
+        c_arr - kalman_price, initial_p=0.50, q_val=0.001, r_val=0.1
+    )
+    ham_kalman = kalman_mom * (hurst * 2.0)
+    ham_vel_kalman = apply_kalman_filter_custom(
+        np.concatenate([[0.0], np.diff(ham_kalman)]),
+        initial_p=0.50,
+        q_val=0.00001,
+        r_val=0.1,
+    )
+    return kalman_price, ham_kalman, ham_vel_kalman, hurst
+
+
+def build_causal_kalman_features(closes, kalman_price, ham_kalman, ham_vel):
+    c_s = pd.Series(np.asarray(closes, dtype=float).flatten())
+    kp_s = pd.Series(np.asarray(kalman_price, dtype=float).flatten())
+    hk_s = pd.Series(np.asarray(ham_kalman, dtype=float).flatten())
+    hv_s = pd.Series(np.asarray(ham_vel, dtype=float).flatten())
+
+    df_f = pd.DataFrame(index=c_s.index)
+    for lag in [1, 2, 3, 6, 12]:
+        df_f[f"c_ret_{lag}h"] = c_s.pct_change(lag)
+        df_f[f"kp_ret_{lag}h"] = kp_s.pct_change(lag)
+        df_f[f"hk_diff_{lag}h"] = hk_s.diff(lag)
+
+    pct1 = c_s.pct_change()
     df_f["vol_12h"] = pct1.rolling(12).std()
     df_f["vol_24h"] = pct1.rolling(24).std()
-
-    ema12 = s.ewm(span=12, adjust=False).mean()
-    ema36 = s.ewm(span=36, adjust=False).mean()
-    sma24 = s.rolling(24).mean()
-
-    df_f["ema_spread"] = (ema12 - ema36) / (ema36 + 1e-9)
-    df_f["dist_sma24"] = (s - sma24) / (sma24 + 1e-9)
+    df_f["c_vs_kp"] = (c_s - kp_s) / (kp_s.abs() + 1e-9)
+    df_f["hk_val"] = hk_s
+    df_f["hv_val"] = hv_s
+    df_f["hv_acc"] = hv_s.diff()
 
     return df_f.replace([np.inf, -np.inf], np.nan)
 
 
 @st.cache_data(show_spinner=False)
-def run_walk_forward_selective_tree(
+def run_walk_forward_kalman_tree(
     closes_tuple,
     horizon=12,
     move_thresh_pct=0.60,
@@ -97,38 +162,47 @@ def run_walk_forward_selective_tree(
     train_window=600,
     retrain_every=48,
 ):
-    """
-    Strictly causal walk-forward tree classifier:
-    - At candle `t`, training uses ONLY past indices `k` where `k + horizon <= t - horizon`
-      so future candles are never leaked into training or feature generation.
-    - Emits signal & 12H estimated close ONLY when max class probability >= `min_prob`.
-    - Computes backtest hit rate on past rows where `t + horizon < n` (actual outcome known).
-    """
     c = np.asarray(closes_tuple, dtype=float).flatten()
     n = len(c)
 
+    kp_arr, hk_arr, hv_arr, hurst_arr = compute_kalman_base_series(c)
+
+    prob_up = np.full(n, np.nan, dtype=float)
+    prob_down = np.full(n, np.nan, dtype=float)
+    prob_flat = np.full(n, np.nan, dtype=float)
+    max_prob_arr = np.full(n, np.nan, dtype=float)
+
     est_close = np.full(n, np.nan, dtype=float)
     est_move_pct = np.full(n, np.nan, dtype=float)
-    sure_prob = np.full(n, np.nan, dtype=float)
     signal_arr = ["SILENT (NOT SURE)"] * n
-    pred_dir_arr = np.zeros(n, dtype=int)  # 1 = Up, -1 = Down, 0 = Flat / Silent
+    pred_dir_arr = np.zeros(n, dtype=int)
 
     min_start = max(250, train_window // 2 + horizon + 20)
     if n <= min_start + 10:
-        backtest_stats = {
+        bt_stats = {
             "total_sure_signals": 0,
             "verified_signals": 0,
             "hits": 0,
             "hit_rate_pct": np.nan,
-            "avg_realized_move_pct": np.nan,
         }
-        return est_close, est_move_pct, sure_prob, signal_arr, pred_dir_arr, backtest_stats
+        return (
+            kp_arr,
+            hk_arr,
+            hv_arr,
+            hurst_arr,
+            prob_up,
+            prob_down,
+            prob_flat,
+            max_prob_arr,
+            est_close,
+            est_move_pct,
+            signal_arr,
+            bt_stats,
+        )
 
-    feats = build_causal_features(c)
-    feat_cols = list(feats.columns)
-    X_all = feats[feat_cols].to_numpy(dtype=float)
+    feats = build_causal_kalman_features(c, kp_arr, hk_arr, hv_arr)
+    X_all = feats.to_numpy(dtype=float)
 
-    # Realized forward return over `horizon` (known only for index `i` where `i + horizon < n`)
     realized_ret_pct = np.full(n, np.nan, dtype=float)
     realized_ret_pct[: n - horizon] = (
         (c[horizon:] - c[: n - horizon]) / c[: n - horizon]
@@ -146,7 +220,6 @@ def run_walk_forward_selective_tree(
     classes_arr = None
 
     for t in range(min_start, n):
-        # Strictly past rows whose `horizon` outcome is ALREADY known before `t`
         max_train_end = t - horizon
         min_train_start = max(0, max_train_end - train_window)
 
@@ -174,37 +247,45 @@ def run_walk_forward_selective_tree(
             continue
 
         probs = model.predict_proba(x_cur)[0]
-        best_idx = int(np.argmax(probs))
-        best_p = float(probs[best_idx])
-        best_cls = int(classes_arr[best_idx])
+        p_map = {-1: 0.0, 0: 0.0, 1: 0.0}
+        for cls_val, p_val in zip(classes_arr, probs):
+            p_map[int(cls_val)] = float(p_val)
 
-        # Abstain unless sure enough (`best_p >= min_prob`)
-        if best_p >= min_prob:
-            sure_prob[t] = best_p
-            if best_cls == 1:
-                signal_arr[t] = f"🟢 SURE UP ({best_p * 100:.1f}%)"
+        p_u = p_map[1]
+        p_d = p_map[-1]
+        p_f = p_map[0]
+        p_m = max(p_u, p_d, p_f)
+
+        # Always store all probabilities on every evaluated row
+        prob_up[t] = p_u
+        prob_down[t] = p_d
+        prob_flat[t] = p_f
+        max_prob_arr[t] = p_m
+
+        # Emit signal & estimated close only when max probability crosses threshold
+        if p_m >= min_prob:
+            if p_u >= p_d and p_u >= p_f:
+                signal_arr[t] = f"🟢 SURE UP ({p_u * 100:.1f}%)"
                 pred_dir_arr[t] = 1
                 est_move_pct[t] = float(move_thresh_pct)
                 est_close[t] = c[t] * (1.0 + move_thresh_pct / 100.0)
-            elif best_cls == -1:
-                signal_arr[t] = f"🔴 SURE DOWN ({best_p * 100:.1f}%)"
+            elif p_d >= p_u and p_d >= p_f:
+                signal_arr[t] = f"🔴 SURE DOWN ({p_d * 100:.1f}%)"
                 pred_dir_arr[t] = -1
                 est_move_pct[t] = float(-move_thresh_pct)
                 est_close[t] = c[t] * (1.0 - move_thresh_pct / 100.0)
             else:
-                signal_arr[t] = f"🟡 SURE FLAT ({best_p * 100:.1f}%)"
+                signal_arr[t] = f"🟡 SURE FLAT ({p_f * 100:.1f}%)"
                 pred_dir_arr[t] = 0
                 est_move_pct[t] = 0.0
                 est_close[t] = c[t]
 
-    # Backtest evaluation on rows where `t + horizon < n` (no future leak)
     total_sure = 0
     verified = 0
     hits = 0
-    realized_aligned = []
 
     for t in range(min_start, n):
-        if np.isfinite(sure_prob[t]):
+        if np.isfinite(max_prob_arr[t]) and max_prob_arr[t] >= min_prob:
             total_sure += 1
             if (t + horizon) < n and np.isfinite(realized_ret_pct[t]):
                 verified += 1
@@ -212,32 +293,33 @@ def run_walk_forward_selective_tree(
                 d = int(pred_dir_arr[t])
                 if d == 1 and r_ret > 0.0:
                     hits += 1
-                    realized_aligned.append(r_ret)
                 elif d == -1 and r_ret < 0.0:
                     hits += 1
-                    realized_aligned.append(-r_ret)
                 elif d == 0 and abs(r_ret) <= move_thresh_pct:
                     hits += 1
-                    realized_aligned.append(abs(r_ret))
-                else:
-                    realized_aligned.append(
-                        r_ret if d == 1 else (-r_ret if d == -1 else -abs(r_ret))
-                    )
 
     hit_rate = (hits / verified * 100.0) if verified > 0 else np.nan
-    avg_realized = (
-        float(np.mean(realized_aligned)) if len(realized_aligned) > 0 else np.nan
-    )
-
-    backtest_stats = {
+    bt_stats = {
         "total_sure_signals": int(total_sure),
         "verified_signals": int(verified),
         "hits": int(hits),
         "hit_rate_pct": hit_rate,
-        "avg_realized_move_pct": avg_realized,
     }
 
-    return est_close, est_move_pct, sure_prob, signal_arr, pred_dir_arr, backtest_stats
+    return (
+        kp_arr,
+        hk_arr,
+        hv_arr,
+        hurst_arr,
+        prob_up,
+        prob_down,
+        prob_flat,
+        max_prob_arr,
+        est_close,
+        est_move_pct,
+        signal_arr,
+        bt_stats,
+    )
 
 
 # =====================================================================
@@ -356,7 +438,7 @@ def load_data(days_back):
 
 
 try:
-    with st.spinner("🔄 Running Walk-Forward Selective Tree & Backtest..."):
+    with st.spinner("🔄 Running Kalman Base + Walk-Forward Tree..."):
         df, source_used = load_data(days_history)
         df.sort_index(inplace=True)
         df = df[~df.index.duplicated(keep="first")]
@@ -367,21 +449,39 @@ except Exception as err:
     st.stop()
 
 closes = np.asarray(df["Close"], dtype=float).flatten()
-est_close, est_move_pct, sure_prob, signals, _, bt_stats = (
-    run_walk_forward_selective_tree(
-        closes_tuple=tuple(closes),
-        horizon=forecast_horizon_hr,
-        move_thresh_pct=move_threshold_pct,
-        min_prob=min_prob_threshold,
-        train_window=min(600, max(250, len(closes) // 2)),
-        retrain_every=48,
-    )
+(
+    kp_arr,
+    hk_arr,
+    hv_arr,
+    hurst_arr,
+    prob_up,
+    prob_down,
+    prob_flat,
+    max_prob_arr,
+    est_close,
+    est_move_pct,
+    signals,
+    bt_stats,
+) = run_walk_forward_kalman_tree(
+    closes_tuple=tuple(closes),
+    horizon=forecast_horizon_hr,
+    move_thresh_pct=move_threshold_pct,
+    min_prob=min_prob_threshold,
+    train_window=min(600, max(250, len(closes) // 2)),
+    retrain_every=48,
 )
 
-df["Sure_Signal"] = signals
-df["Sure_Prob"] = sure_prob
+df["Kalman_Price"] = kp_arr
+df["HAM_Normal_Kalman"] = hk_arr
+df["HAM_Vel_Kalman"] = hv_arr
+df["Hurst"] = hurst_arr
+df["Prob_Up"] = prob_up
+df["Prob_Down"] = prob_down
+df["Prob_Flat"] = prob_flat
+df["Max_Prob"] = max_prob_arr
 df["Sure_Est_Close_12H"] = est_close
 df["Sure_Est_Move_12H_Pct"] = est_move_pct
+df["Sure_Signal"] = signals
 
 split_idx = int(len(df) * 0.5)
 df_view = df.iloc[split_idx:].iloc[::-1].copy()
@@ -390,13 +490,18 @@ display_df = pd.DataFrame(
     {
         "Timestamp_IST": df_view.index.strftime("%Y-%m-%d %H:%M IST"),
         "Close": np.asarray(df_view["Close"], dtype=float),
+        "Kalman_Price": np.asarray(df_view["Kalman_Price"], dtype=float),
+        "HAM_Normal_Kalman": np.asarray(df_view["HAM_Normal_Kalman"], dtype=float),
+        "Prob_Up": np.asarray(df_view["Prob_Up"], dtype=float),
+        "Prob_Down": np.asarray(df_view["Prob_Down"], dtype=float),
+        "Prob_Flat": np.asarray(df_view["Prob_Flat"], dtype=float),
+        "Max_Prob": np.asarray(df_view["Max_Prob"], dtype=float),
         "Sure_Est_Close_12H": np.asarray(
             df_view["Sure_Est_Close_12H"], dtype=float
         ),
         "Sure_Est_Move_12H_Pct": np.asarray(
             df_view["Sure_Est_Move_12H_Pct"], dtype=float
         ),
-        "Sure_Prob": np.asarray(df_view["Sure_Prob"], dtype=float),
         "Sure_Signal": df_view["Sure_Signal"].astype(str),
     }
 ).reset_index(drop=True)
@@ -417,14 +522,16 @@ m1.metric("Locked Close ($)", f"${float(latest['Close']):,.2f}")
 m2.metric(f"🔒 Sure Est Close (+{forecast_horizon_hr}H)", latest_sure_val)
 m3.metric("Latest Signal", str(latest["Sure_Signal"]))
 m4.metric(
-    "Latest Sure Prob",
-    f"{float(latest['Sure_Prob']) * 100:.1f}%"
-    if np.isfinite(latest["Sure_Prob"])
+    "Max Prob (Latest)",
+    f"{float(latest['Max_Prob']) * 100:.1f}%"
+    if np.isfinite(latest["Max_Prob"])
     else "—",
 )
 
 st.divider()
-st.subheader(f"📊 Backtest Summary (Walk-Forward, p >= {min_prob_threshold:.2f})")
+st.subheader(
+    f"📊 Backtest Summary (Walk-Forward, Kalman Base, Gate >= {min_prob_threshold:.2f})"
+)
 
 b1, b2, b3, b4 = st.columns(4)
 b1.metric("Total Sure Signals", f"{bt_stats['total_sure_signals']:,}")
@@ -438,20 +545,31 @@ b4.metric(
 )
 
 st.divider()
-st.subheader(f"📋 Per-Candle Signal & Estimated Close Table ({len(display_df):,} Rows)")
+st.subheader(
+    f"📋 Per-Candle Kalman, Probabilities & Estimated Close ({len(display_df):,} Rows)"
+)
 
 st.dataframe(
     display_df,
     column_config={
         "Timestamp_IST": st.column_config.TextColumn("Timestamp"),
         "Close": st.column_config.NumberColumn("Close Price ($)", format="$%.2f"),
+        "Kalman_Price": st.column_config.NumberColumn(
+            "Kalman Price ($)", format="$%.2f"
+        ),
+        "HAM_Normal_Kalman": st.column_config.NumberColumn(
+            "HAM Normal (Kalman)", format="%.2f"
+        ),
+        "Prob_Up": st.column_config.NumberColumn("Prob Up", format="%.4f"),
+        "Prob_Down": st.column_config.NumberColumn("Prob Down", format="%.4f"),
+        "Prob_Flat": st.column_config.NumberColumn("Prob Flat", format="%.4f"),
+        "Max_Prob": st.column_config.NumberColumn("Max Prob", format="%.4f"),
         "Sure_Est_Close_12H": st.column_config.NumberColumn(
             f"Sure Est Close (+{forecast_horizon_hr}H)", format="$%.2f"
         ),
         "Sure_Est_Move_12H_Pct": st.column_config.NumberColumn(
             f"Est Move (+{forecast_horizon_hr}H %)", format="%.2f"
         ),
-        "Sure_Prob": st.column_config.NumberColumn("Sure Prob", format="%.4f"),
         "Sure_Signal": st.column_config.TextColumn("Signal Status"),
     },
     use_container_width=True,
