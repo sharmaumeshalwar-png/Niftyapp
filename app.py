@@ -5,9 +5,6 @@ import pandas as pd
 import requests
 import streamlit as st
 
-# =====================================================================
-# PAGE CONFIGURATION & HEADER
-# =====================================================================
 st.set_page_config(
     page_title="BTC Kinematics State-Machine Engine", layout="wide"
 )
@@ -17,16 +14,14 @@ st.write(
     " **State-Machine Lock** | **Causal Hubble Expansion (No Gaussian)** | **Per-Candle DTW (+12H Est. Close)**"
 )
 
-# Sidebar Controls
 st.sidebar.header("🔄 Live Engine Controls")
 
 dtw_window = st.sidebar.slider(
     "📐 DTW Pattern Window (Candles)",
     min_value=6,
-    max_value=30,
+    max_value=24,
     value=12,
     step=2,
-    help="Number of candles used to match shape on each row.",
 )
 
 forecast_horizon_hr = st.sidebar.slider(
@@ -35,7 +30,6 @@ forecast_horizon_hr = st.sidebar.slider(
     max_value=24,
     value=12,
     step=1,
-    help="Forward horizon (default 12H) for estimated close on each candle.",
 )
 
 if st.sidebar.button("⚡ Force Refresh Engine"):
@@ -46,64 +40,50 @@ st.sidebar.success(
     "🛡️ **Leak Protection:** STRICT CAUSAL (Zero Future Leak)\n\n"
     "🔒 **State Lock Engine:** ACTIVE\n\n"
     "⚡ **Base HAM Core:** KALMAN FILTER ACTIVE\n\n"
-    "🚫 **Gaussian Filter:** REMOVED FROM ALL CALCULATIONS\n\n"
-    f"📐 **Per-Row DTW Matcher:** ACTIVE (Win={dtw_window}, +{forecast_horizon_hr}H)\n\n"
-    "🌌 **Cosmic Expansion Columns:** ACTIVE"
+    "🚫 **Gaussian Filter:** REMOVED\n\n"
+    f"📐 **Per-Row DTW Matcher:** ACTIVE (Win={dtw_window}, +{forecast_horizon_hr}H)"
 )
 
 
-# =====================================================================
-# MATHEMATICAL ENGINES & FILTERS (STRICTLY CAUSAL, NO GAUSSIAN)
-# =====================================================================
-def apply_kalman_filter_custom(
-    data_array, initial_p=0.50, q_val=0.0001, r_val=0.1
-):
+def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
     arr = np.asarray(data_array, dtype=float).flatten()
     if len(arr) == 0:
         return np.array([])
     x, p = arr[0], initial_p
-    filtered_values = np.empty(len(arr), dtype=float)
+    out = np.empty(len(arr), dtype=float)
     for i, z in enumerate(arr):
         p = p + q_val
         k = p / (p + r_val)
         x = x + k * (z - x)
         p = (1.0 - k) * p
-        filtered_values[i] = x
-    return filtered_values
+        out[i] = x
+    return out
 
 
 def calculate_rolling_hurst_vectorized(price_series, window=30):
     arr = np.asarray(price_series, dtype=float).flatten()
     s = pd.Series(arr)
-    log_returns = (
+    log_ret = (
         np.log(s / s.shift(1))
         .replace([np.inf, -np.inf], 0.0)
         .fillna(0.0)
         .to_numpy()
     )
-    hurst_values = np.full(len(arr), 0.5, dtype=float)
+    hurst = np.full(len(arr), 0.5, dtype=float)
+    if len(log_ret) < window:
+        return hurst
 
-    if len(log_returns) < window:
-        return hurst_values
-
-    windows = np.lib.stride_tricks.sliding_window_view(
-        log_returns, window_shape=window
-    )
-    means = np.mean(windows, axis=1, keepdims=True)
-    cum_dev = np.cumsum(windows - means, axis=1)
-
+    wins = np.lib.stride_tricks.sliding_window_view(log_ret, window_shape=window)
+    means = np.mean(wins, axis=1, keepdims=True)
+    cum_dev = np.cumsum(wins - means, axis=1)
     r_val = np.ptp(cum_dev, axis=1)
-    s_val = np.std(windows, axis=1, ddof=1) + 1e-10
-    rs_ratio = r_val / s_val
-
-    valid_mask = rs_ratio > 0
-    h_calculated = np.full(len(rs_ratio), 0.5, dtype=float)
-    h_calculated[valid_mask] = np.log(rs_ratio[valid_mask]) / np.log(window)
-
-    hurst_values[window - 1 : window - 1 + len(h_calculated)] = np.clip(
-        h_calculated, 0.0, 1.0
-    )
-    return hurst_values
+    s_val = np.std(wins, axis=1, ddof=1) + 1e-10
+    rs = r_val / s_val
+    valid = rs > 0
+    h_calc = np.full(len(rs), 0.5, dtype=float)
+    h_calc[valid] = np.log(rs[valid]) / np.log(window)
+    hurst[window - 1 : window - 1 + len(h_calc)] = np.clip(h_calc, 0.0, 1.0)
+    return hurst
 
 
 def apply_heikin_ashi(df_in):
@@ -115,7 +95,6 @@ def apply_heikin_ashi(df_in):
     ha_close = (op + hi + lo + cl) / 4.0
     ha_open = np.zeros(len(df_in), dtype=float)
     ha_open[0] = (op[0] + cl[0]) / 2.0
-
     for i in range(1, len(df_in)):
         ha_open[i] = (ha_open[i - 1] + ha_close[i - 1]) / 2.0
 
@@ -132,15 +111,14 @@ def apply_heikin_ashi(df_in):
 
 def apply_hysteresis_state_machine(df_in, reversal_threshold_pct=0.20):
     df = df_in.copy()
-    raw_velocity = df["HAM_Diff_Kalman"].diff().fillna(0.0).to_numpy()
+    raw_vel = df["HAM_Diff_Kalman"].diff().fillna(0.0).to_numpy()
     df["HAM_Velocity"] = apply_kalman_filter_custom(
-        raw_velocity, initial_p=0.50, q_val=0.000001, r_val=0.1
+        raw_vel, initial_p=0.50, q_val=0.000001, r_val=0.1
     )
     df["HAM_Acceleration"] = df["HAM_Velocity"].diff().fillna(0.0)
 
     diff_vals = df["HAM_Diff_Kalman"].to_numpy()
     states = []
-
     current_state = "🟡 INITIALIZING"
     peak_val = diff_vals[0]
     trough_val = diff_vals[0]
@@ -150,32 +128,26 @@ def apply_hysteresis_state_machine(df_in, reversal_threshold_pct=0.20):
         if i == 0:
             states.append("🟡 INITIALIZING")
             continue
-
         if val > peak_val:
             peak_val = val
         if val < trough_val:
             trough_val = val
 
-        peak_drop_trigger = peak_val - (
-            abs(peak_val) * reversal_threshold_pct + 1.0
-        )
-        trough_rise_trigger = trough_val + (
-            abs(trough_val) * reversal_threshold_pct + 1.0
-        )
+        peak_drop = peak_val - (abs(peak_val) * reversal_threshold_pct + 1.0)
+        trough_rise = trough_val + (abs(trough_val) * reversal_threshold_pct + 1.0)
 
         if current_state in ["🟡 INITIALIZING", "🟢 STRONG BULLISH TREND"]:
-            if val < peak_drop_trigger:
+            if val < peak_drop:
                 current_state = "🔴 STRONG BEARISH TREND (Rally Stopped)"
                 trough_val = val
             else:
                 current_state = "🟢 STRONG BULLISH TREND"
-        elif current_state == "🔴 STRONG BEARISH TREND (Rally Stopped)":
-            if val > trough_rise_trigger:
+        else:
+            if val > trough_rise:
                 current_state = "🟢 STRONG BULLISH TREND"
                 peak_val = val
             else:
                 current_state = "🔴 STRONG BEARISH TREND (Rally Stopped)"
-
         states.append(current_state)
 
     df["Flip_Status"] = states
@@ -205,54 +177,42 @@ def z_normalize_rows(mat):
 
 
 def dtw_distance_1d(s1, s2):
-    a = np.asarray(s1, dtype=float)
-    b = np.asarray(s2, dtype=float)
-    n, m = len(a), len(b)
+    n, m = len(s1), len(s2)
     dp = np.full((n + 1, m + 1), np.inf, dtype=float)
     dp[0, 0] = 0.0
     for i in range(1, n + 1):
-        ai = a[i - 1]
+        ai = s1[i - 1]
         for j in range(1, m + 1):
-            cost = abs(ai - b[j - 1])
+            cost = abs(ai - s2[j - 1])
             dp[i, j] = cost + min(dp[i - 1, j], dp[i, j - 1], dp[i - 1, j - 1])
     return dp[n, m] / max(n + m, 1)
 
 
 @st.cache_data(show_spinner=False)
-def compute_per_row_dtw_strict_causal(
-    closes, ham_norm, ham_vel, window=12, horizon=12, lookback_pool=150, top_k=5
+def compute_fast_causal_dtw(
+    closes, ham_norm, ham_vel, start_eval_idx, window=12, horizon=12, lookback_pool=80, top_k=5
 ):
-    """
-    Strictly causal per-candle DTW estimate using Close, HAM_Normal, and HAM_Velocity.
-    For candle `end_idx`, ONLY windows whose outcome `cand_end + horizon <= end_idx`
-    are eligible, guaranteeing zero future data leakage.
-    """
     closes = np.asarray(closes, dtype=float)
     ham_norm = np.asarray(ham_norm, dtype=float)
     ham_vel = np.asarray(ham_vel, dtype=float)
     n = len(closes)
 
     est_close = np.full(n, np.nan, dtype=float)
-    est_pct_move = np.full(n, np.nan, dtype=float)
+    est_pct = np.full(n, np.nan, dtype=float)
 
-    if n < window + horizon + 5:
-        return est_close, est_pct_move
+    min_needed = window + horizon + 2
+    if n <= min_needed:
+        return est_close, est_pct
 
-    norm_c = z_normalize_rows(
-        np.lib.stride_tricks.sliding_window_view(closes, window)
-    )
-    norm_h = z_normalize_rows(
-        np.lib.stride_tricks.sliding_window_view(ham_norm, window)
-    )
-    norm_v = z_normalize_rows(
-        np.lib.stride_tricks.sliding_window_view(ham_vel, window)
-    )
+    norm_c = z_normalize_rows(np.lib.stride_tricks.sliding_window_view(closes, window))
+    norm_h = z_normalize_rows(np.lib.stride_tricks.sliding_window_view(ham_norm, window))
+    norm_v = z_normalize_rows(np.lib.stride_tricks.sliding_window_view(ham_vel, window))
 
-    for end_idx in range(window + horizon + 2, n):
-        # Outcome at `cand_end + horizon` must be <= `end_idx` (no future leak)
+    begin_idx = max(min_needed, int(start_eval_idx))
+
+    for end_idx in range(begin_idx, n):
         max_valid_end = end_idx - horizon
         min_valid_end = max(window - 1, max_valid_end - lookback_pool)
-
         if max_valid_end < min_valid_end:
             continue
 
@@ -261,214 +221,176 @@ def compute_per_row_dtw_strict_causal(
         h_slice = norm_h[cur_k]
         v_slice = norm_v[cur_k]
 
-        cand_k_start = min_valid_end - window + 1
-        cand_k_end = max_valid_end - window + 2
+        k_start = min_valid_end - window + 1
+        k_end = max_valid_end - window + 2
 
-        euc_dist = (
-            0.40
-            * np.mean(np.abs(norm_c[cand_k_start:cand_k_end] - c_slice), axis=1)
-            + 0.35
-            * np.mean(np.abs(norm_h[cand_k_start:cand_k_end] - h_slice), axis=1)
-            + 0.25
-            * np.mean(np.abs(norm_v[cand_k_start:cand_k_end] - v_slice), axis=1)
+        euc = (
+            0.40 * np.mean(np.abs(norm_c[k_start:k_end] - c_slice), axis=1)
+            + 0.35 * np.mean(np.abs(norm_h[k_start:k_end] - h_slice), axis=1)
+            + 0.25 * np.mean(np.abs(norm_v[k_start:k_end] - v_slice), axis=1)
         )
 
-        shortlist_count = min(25, len(euc_dist))
-        shortlist_local = np.argsort(euc_dist)[:shortlist_count]
-
+        shortlist = np.argsort(euc)[: min(12, len(euc))]
         dists = []
-        fut_returns = []
+        rets = []
 
-        for loc_idx in shortlist_local:
-            k_idx = cand_k_start + loc_idx
+        for loc_i in shortlist:
+            k_idx = k_start + loc_i
             cand_end = k_idx + window - 1
             fut_idx = cand_end + horizon
-
-            # Double-guard against any future index leak
             if fut_idx > end_idx:
                 continue
 
-            d_c = dtw_distance_1d(c_slice, norm_c[k_idx])
-            d_h = dtw_distance_1d(h_slice, norm_h[k_idx])
-            d_v = dtw_distance_1d(v_slice, norm_v[k_idx])
+            d = (
+                0.40 * dtw_distance_1d(c_slice, norm_c[k_idx])
+                + 0.35 * dtw_distance_1d(h_slice, norm_h[k_idx])
+                + 0.25 * dtw_distance_1d(v_slice, norm_v[k_idx])
+            )
+            ret_pct = ((closes[fut_idx] - closes[cand_end]) / closes[cand_end]) * 100.0
+            dists.append(d)
+            rets.append(ret_pct)
 
-            combined_dist = (0.40 * d_c) + (0.35 * d_h) + (0.25 * d_v)
-            p0 = closes[cand_end]
-            p1 = closes[fut_idx]
-            ret_pct = ((p1 - p0) / p0) * 100.0
-
-            dists.append(combined_dist)
-            fut_returns.append(ret_pct)
-
-        if len(dists) == 0:
+        if not dists:
             continue
 
-        dists_arr = np.asarray(dists, dtype=float)
-        rets_arr = np.asarray(fut_returns, dtype=float)
+        d_arr = np.asarray(dists, dtype=float)
+        r_arr = np.asarray(rets, dtype=float)
+        order = np.argsort(d_arr)[: min(top_k, len(d_arr))]
+        w = 1.0 / (1.0 + d_arr[order])
+        w = w / np.sum(w)
 
-        order = np.argsort(dists_arr)[: min(top_k, len(dists_arr))]
-        top_dists = dists_arr[order]
-        top_rets = rets_arr[order]
-
-        weights = 1.0 / (1.0 + top_dists)
-        weights = weights / np.sum(weights)
-
-        w_ret = float(np.sum(weights * top_rets))
-        est_pct_move[end_idx] = w_ret
+        w_ret = float(np.sum(w * r_arr[order]))
+        est_pct[end_idx] = w_ret
         est_close[end_idx] = closes[end_idx] * (1.0 + w_ret / 100.0)
 
-    return est_close, est_pct_move
+    return est_close, est_pct
 
 
-# =====================================================================
-# DUAL-SOURCE DATA FETCH ENGINE
-# =====================================================================
-@st.cache_data(ttl=3600)
-def fetch_binance_data(start_ts, end_ts):
-    endpoint = "https://api.binance.com/api/v3/klines"
-    all_candles = []
-    current_start = start_ts
+@st.cache_data(ttl=1800)
+def fetch_binance_1h(days_back=180):
+    now = datetime.now(timezone.utc)
+    start_dt = now - timedelta(days=days_back)
+    start_ts = int(start_dt.timestamp() * 1000)
+    end_ts = int(now.timestamp() * 1000)
+
+    url = "https://api.binance.com/api/v3/klines"
     headers = {"User-Agent": "Mozilla/5.0"}
+    candles = []
+    cur = start_ts
 
-    while current_start < end_ts:
-        params = {
-            "symbol": "BTCUSDT",
-            "interval": "1h",
-            "startTime": current_start,
-            "limit": 1000,
-        }
-        resp = requests.get(endpoint, params=params, headers=headers, timeout=8)
-        if resp.status_code != 200:
-            break
-        res = resp.json()
-        if not isinstance(res, list) or len(res) == 0:
+    while cur < end_ts:
+        try:
+            r = requests.get(
+                url,
+                params={"symbol": "BTCUSDT", "interval": "1h", "startTime": cur, "limit": 1000},
+                headers=headers,
+                timeout=5,
+            )
+            if r.status_code != 200:
+                break
+            data = r.json()
+            if not isinstance(data, list) or len(data) == 0:
+                break
+            candles.extend(data)
+            nxt = data[-1][0] + 1
+            if nxt <= cur:
+                break
+            cur = nxt
+            time.sleep(0.01)
+        except Exception:
             break
 
-        all_candles.extend(res)
-        last_candle_time = res[-1][0]
-        if last_candle_time <= current_start:
-            break
-        current_start = last_candle_time + 1
-        time.sleep(0.01)
-
-    if len(all_candles) < 1000:
+    if len(candles) < 300:
         return None
 
     cols = [
-        "OpenTime",
-        "Open",
-        "High",
-        "Low",
-        "Close",
-        "Volume",
-        "CloseTime",
-        "QuoteVolume",
-        "Trades",
-        "TakerBase",
-        "TakerQuote",
-        "Ignore",
+        "OpenTime", "Open", "High", "Low", "Close", "Volume",
+        "CloseTime", "QuoteVolume", "Trades", "TakerBase", "TakerQuote", "Ignore",
     ]
-    df_raw = pd.DataFrame(all_candles, columns=cols)
-    num_cols = ["Open", "High", "Low", "Close", "Volume"]
-    df_raw[num_cols] = df_raw[num_cols].astype(float)
-    df_raw["Timestamp"] = pd.to_datetime(
-        df_raw["OpenTime"], unit="ms", utc=True
-    )
+    df_raw = pd.DataFrame(candles, columns=cols)
+    for c in ["Open", "High", "Low", "Close", "Volume"]:
+        df_raw[c] = df_raw[c].astype(float)
+    df_raw["Timestamp"] = pd.to_datetime(df_raw["OpenTime"], unit="ms", utc=True)
     df_raw.set_index("Timestamp", inplace=True)
     return df_raw[["Open", "High", "Low", "Close", "Volume"]]
 
 
-@st.cache_data(ttl=3600)
-def fetch_coinbase_data(start_dt, now_dt):
-    endpoint = "https://api.exchange.coinbase.com/products/BTC-USD/candles"
+@st.cache_data(ttl=1800)
+def fetch_coinbase_1h(days_back=180):
+    now = datetime.now(timezone.utc)
+    start_dt = now - timedelta(days=days_back)
+    url = "https://api.exchange.coinbase.com/products/BTC-USD/candles"
     headers = {"User-Agent": "Mozilla/5.0"}
-    current_end = now_dt
-    all_candles = []
+    candles = []
+    cur_end = now
 
-    while current_end > start_dt:
-        current_start = max(start_dt, current_end - timedelta(hours=300))
-        params = {
-            "granularity": 3600,
-            "start": current_start.isoformat(),
-            "end": current_end.isoformat(),
-        }
-        resp = requests.get(endpoint, params=params, headers=headers, timeout=8)
-        if resp.status_code != 200:
+    while cur_end > start_dt:
+        cur_start = max(start_dt, cur_end - timedelta(hours=300))
+        try:
+            r = requests.get(
+                url,
+                params={
+                    "granularity": 3600,
+                    "start": cur_start.isoformat(),
+                    "end": cur_end.isoformat(),
+                },
+                headers=headers,
+                timeout=5,
+            )
+            if r.status_code != 200:
+                break
+            data = r.json()
+            if isinstance(data, list) and len(data) > 0:
+                candles.extend(data)
+            else:
+                break
+            cur_end = cur_start
+            time.sleep(0.02)
+        except Exception:
             break
-        res = resp.json()
-        if isinstance(res, list) and len(res) > 0:
-            all_candles.extend(res)
-        else:
-            break
 
-        current_end = current_start
-        time.sleep(0.02)
-
-    if len(all_candles) == 0:
+    if len(candles) < 200:
         return None
 
-    cols = ["time", "Low", "High", "Open", "Close", "Volume"]
-    df_raw = pd.DataFrame(all_candles, columns=cols)
-    num_cols = ["Open", "High", "Low", "Close", "Volume"]
-    df_raw[num_cols] = df_raw[num_cols].astype(float)
+    df_raw = pd.DataFrame(candles, columns=["time", "Low", "High", "Open", "Close", "Volume"])
+    for c in ["Open", "High", "Low", "Close", "Volume"]:
+        df_raw[c] = df_raw[c].astype(float)
     df_raw["Timestamp"] = pd.to_datetime(df_raw["time"], unit="s", utc=True)
     df_raw.set_index("Timestamp", inplace=True)
     df_raw.sort_index(ascending=True, inplace=True)
     return df_raw[["Open", "High", "Low", "Close", "Volume"]]
 
 
-def get_robust_hourly():
-    now = datetime.now(timezone.utc)
-    start_dt = now - timedelta(days=365)
-
-    try:
-        df = fetch_binance_data(
-            int(start_dt.timestamp() * 1000), int(now.timestamp() * 1000)
-        )
-        if df is not None and len(df) >= 2000:
-            return df, "Binance REST API"
-    except Exception:
-        pass
-
-    df = fetch_coinbase_data(start_dt, now)
-    if df is not None and len(df) >= 1000:
-        return df, "Coinbase Pro API (Fallback)"
-
-    raise ValueError(
-        "Both primary and fallback endpoints failed to return sufficient candles."
-    )
+def load_market_data():
+    df_b = fetch_binance_1h(days_back=180)
+    if df_b is not None:
+        return df_b, "Binance REST API"
+    df_c = fetch_coinbase_1h(days_back=180)
+    if df_c is not None:
+        return df_c, "Coinbase API (Fallback)"
+    raise RuntimeError("Market APIs reachable nahi hain ya rate-limited hain.")
 
 
-# Fetch Data
 try:
-    with st.spinner("🔄 Fetching Data & Computing Kinematics Engine..."):
-        df, source_used = get_robust_hourly()
+    with st.spinner("🔄 Loading market data & running causal kinematics..."):
+        df, source_used = load_market_data()
         df.sort_index(inplace=True)
         df = df[~df.index.duplicated(keep="first")]
         df = df.iloc[:-1]
         df.index = df.index.tz_convert("Asia/Kolkata")
-except Exception as e:
-    st.error(f"🚨 Data Engine Error: {e}")
+except Exception as err:
+    st.error(f"🚨 Data Load Issue: {err}")
     st.stop()
 
-
-# =====================================================================
-# FULL KINEMATICS & UNIVERSE EXPANSION FORMULAS (NO GAUSSIAN)
-# =====================================================================
 df = apply_heikin_ashi(df)
 
-normal_close_full = np.asarray(df["Close"], dtype=float).flatten()
-df["Hurst_Normal"] = calculate_rolling_hurst_vectorized(
-    normal_close_full, window=30
-)
+normal_close = np.asarray(df["Close"], dtype=float).flatten()
+df["Hurst_Normal"] = calculate_rolling_hurst_vectorized(normal_close, window=30)
 kalman_base_normal = apply_kalman_filter_custom(
-    normal_close_full, initial_p=50.0, q_val=0.0005, r_val=0.2
+    normal_close, initial_p=50.0, q_val=0.0005, r_val=0.2
 )
 momentum_normal = apply_kalman_filter_custom(
-    normal_close_full - kalman_base_normal,
-    initial_p=0.50,
-    q_val=0.001,
-    r_val=0.1,
+    normal_close - kalman_base_normal, initial_p=0.50, q_val=0.001, r_val=0.1
 )
 df["HAM_Normal"] = momentum_normal * (df["Hurst_Normal"].to_numpy() * 2.0)
 
@@ -478,22 +400,18 @@ c_speed = 299792458.0
 G_const = 6.6743e-11
 
 df["HAM_Expansion_a"] = np.abs(df["HAM_Normal"]) + 1.0
-# Direct causal calculation without Gaussian filter
 df["HAM_Hubble_Vel_v"] = H0_const * df["HAM_Expansion_a"].to_numpy()
-
-dark_energy_factor = (Lambda_const * (c_speed**2)) / 3.0
-matter_gravity_factor = (4.0 * np.pi * G_const) / 3.0
 df["HAM_Cosmic_Accel_a_dotdot"] = (
-    dark_energy_factor - matter_gravity_factor
+    ((Lambda_const * (c_speed**2)) / 3.0) - ((4.0 * np.pi * G_const) / 3.0)
 ) * df["HAM_Expansion_a"]
 
-ha_close_full = np.asarray(df["HA_Close"], dtype=float).flatten()
-df["Hurst_HA"] = calculate_rolling_hurst_vectorized(ha_close_full, window=30)
+ha_close = np.asarray(df["HA_Close"], dtype=float).flatten()
+df["Hurst_HA"] = calculate_rolling_hurst_vectorized(ha_close, window=30)
 kalman_base_ha = apply_kalman_filter_custom(
-    ha_close_full, initial_p=50.0, q_val=0.0005, r_val=0.2
+    ha_close, initial_p=50.0, q_val=0.0005, r_val=0.2
 )
 momentum_ha = apply_kalman_filter_custom(
-    ha_close_full - kalman_base_ha, initial_p=0.50, q_val=0.001, r_val=0.1
+    ha_close - kalman_base_ha, initial_p=0.50, q_val=0.001, r_val=0.1
 )
 df["HAM_HeikinAshi"] = momentum_ha * (df["Hurst_HA"].to_numpy() * 2.0)
 
@@ -505,24 +423,22 @@ df["HAM_Diff_Kalman"] = apply_kalman_filter_custom(
 df = apply_hysteresis_state_machine(df, reversal_threshold_pct=0.20)
 df = calculate_dynamic_hints(df)
 
-est_close_arr, est_pct_arr = compute_per_row_dtw_strict_causal(
-    tuple(normal_close_full),
+total_candles = len(df)
+split_idx = int(total_candles * 0.50)
+
+est_close_arr, est_pct_arr = compute_fast_causal_dtw(
+    tuple(normal_close),
     tuple(np.asarray(df["HAM_Normal"], dtype=float).flatten()),
     tuple(np.asarray(df["HAM_Velocity"], dtype=float).flatten()),
+    start_eval_idx=split_idx,
     window=dtw_window,
     horizon=forecast_horizon_hr,
-    lookback_pool=150,
+    lookback_pool=80,
     top_k=5,
 )
 df["DTW_Est_Close_12H"] = est_close_arr
 df["DTW_Est_Move_12H_Pct"] = est_pct_arr
 
-
-# =====================================================================
-# DISPLAY MATRIX & METRICS
-# =====================================================================
-total_candles = len(df)
-split_idx = int(total_candles * 0.50)
 df_predict = df.iloc[split_idx:].copy()
 
 clean_cols = [
@@ -556,80 +472,46 @@ display_df.index = display_df.index.strftime("%Y-%m-%d %H:%M IST")
 latest_candle = display_df.iloc[0]
 latest_time = display_df.index[0]
 
-valid_est_rows = display_df["DTW_Est_Close_12H"].dropna()
-latest_est_val = (
-    f"${valid_est_rows.iloc[0]:,.2f}" if len(valid_est_rows) > 0 else "N/A"
-)
-latest_est_time = (
-    valid_est_rows.index[0] if len(valid_est_rows) > 0 else "N/A"
-)
+valid_est = display_df["DTW_Est_Close_12H"].dropna()
+latest_est_val = f"${valid_est.iloc[0]:,.2f}" if len(valid_est) > 0 else "N/A"
+latest_est_time = valid_est.index[0] if len(valid_est) > 0 else "N/A"
 
-st.markdown(f"### 🔒 **LAST LOCKED CANDLE (IST):** `{latest_time}`")
+st.markdown(f"### 🔒 **LAST LOCKED CANDLE (IST):** `{latest_time}` ({source_used})")
 
-col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Locked Close Price", f"${latest_candle['Close']:,.2f}")
-col2.metric(
+c1, c2, c3, c4, c5 = st.columns(5)
+c1.metric("Locked Close Price", f"${latest_candle['Close']:,.2f}")
+c2.metric(
     f"📐 DTW Est Close (+{forecast_horizon_hr}H)",
     latest_est_val,
     help=f"Latest strictly causal +{forecast_horizon_hr}H close estimate (at {latest_est_time}).",
 )
-col3.metric("Base HAM Normal", f"{latest_candle['HAM_Normal']:.2f}")
-col4.metric(
-    "🔭 Hubble Vel (Direct)",
-    f"{latest_candle['HAM_Hubble_Vel_v']:.2f} km/s",
-)
-col5.metric(
-    "🚀 Cosmic Accel (ä)", f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}"
-)
+c3.metric("Base HAM Normal", f"{latest_candle['HAM_Normal']:.2f}")
+c4.metric("🔭 Hubble Vel (Direct)", f"{latest_candle['HAM_Hubble_Vel_v']:.2f} km/s")
+c5.metric("🚀 Cosmic Accel (ä)", f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}")
 
 st.divider()
-
-st.subheader(
-    f"📋 Dynamic Kinematic Matrix ({len(display_df):,} Locked Candles)"
-)
+st.subheader(f"📋 Dynamic Kinematic Matrix ({len(display_df):,} Locked Candles)")
 st.dataframe(
     display_df,
     column_config={
-        "Close": st.column_config.NumberColumn(
-            "Close Price ($)", format="$%.2f"
-        ),
+        "Close": st.column_config.NumberColumn("Close Price ($)", format="$%.2f"),
         "DTW_Est_Close_12H": st.column_config.NumberColumn(
             f"📐 DTW Est Close (+{forecast_horizon_hr}H)", format="$%.2f"
         ),
         "DTW_Est_Move_12H_Pct": st.column_config.NumberColumn(
             f"📈 DTW Est Move (+{forecast_horizon_hr}H %)", format="%+.2f%%"
         ),
-        "HA_Close": st.column_config.NumberColumn(
-            "HA Close ($)", format="$%.2f"
-        ),
-        "Hurst_Normal": st.column_config.NumberColumn(
-            "Hurst", format="%.2f"
-        ),
-        "HAM_Normal": st.column_config.NumberColumn(
-            "Base HAM Normal (Kalman)", format="%.2f"
-        ),
-        "HAM_Expansion_a": st.column_config.NumberColumn(
-            "🌌 Scale Factor a(t)", format="%.4f"
-        ),
-        "HAM_Hubble_Vel_v": st.column_config.NumberColumn(
-            "🔭 Hubble Vel (No Gaussian)", format="%.2f"
-        ),
-        "HAM_Cosmic_Accel_a_dotdot": st.column_config.NumberColumn(
-            "🚀 Cosmic Accel (ä)", format="%.4e"
-        ),
-        "HAM_HeikinAshi": st.column_config.NumberColumn(
-            "HAM HA Signal (Kalman)", format="%.2f"
-        ),
+        "HA_Close": st.column_config.NumberColumn("HA Close ($)", format="$%.2f"),
+        "Hurst_Normal": st.column_config.NumberColumn("Hurst", format="%.2f"),
+        "HAM_Normal": st.column_config.NumberColumn("Base HAM Normal (Kalman)", format="%.2f"),
+        "HAM_Expansion_a": st.column_config.NumberColumn("🌌 Scale Factor a(t)", format="%.4f"),
+        "HAM_Hubble_Vel_v": st.column_config.NumberColumn("🔭 Hubble Vel (No Gaussian)", format="%.2f"),
+        "HAM_Cosmic_Accel_a_dotdot": st.column_config.NumberColumn("🚀 Cosmic Accel (ä)", format="%.4e"),
+        "HAM_HeikinAshi": st.column_config.NumberColumn("HAM HA Signal (Kalman)", format="%.2f"),
         "HAM_Hint": st.column_config.TextColumn("💡 HAM Hint Dynamic"),
-        "HAM_Diff_Kalman": st.column_config.NumberColumn(
-            "📊 HAM Diff (Kalman)", format="%.2f"
-        ),
-        "HAM_Velocity": st.column_config.NumberColumn(
-            "⚡ Velocity (Kalman Q=1e-6)", format="%.4f"
-        ),
-        "HAM_Acceleration": st.column_config.NumberColumn(
-            "🚀 Acceleration (Δ2)", format="%.4f"
-        ),
+        "HAM_Diff_Kalman": st.column_config.NumberColumn("📊 HAM Diff (Kalman)", format="%.2f"),
+        "HAM_Velocity": st.column_config.NumberColumn("⚡ Velocity (Kalman Q=1e-6)", format="%.4f"),
+        "HAM_Acceleration": st.column_config.NumberColumn("🚀 Acceleration (Δ2)", format="%.4f"),
         "Flip_Status": st.column_config.TextColumn("🎯 Hysteresis Lock"),
     },
     use_container_width=True,
