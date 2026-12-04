@@ -462,57 +462,70 @@ clean_cols = [
 display_df = pd.DataFrame(index=df_predict.index)
 for col in clean_cols:
     if col not in ["Flip_Status", "HAM_Hint"]:
-        display_df[col] = np.asarray(df_predict[col], dtype=float).flatten()
+        arr_clean = np.asarray(df_predict[col], dtype=float).flatten()
+        arr_clean = np.where(np.isfinite(arr_clean), arr_clean, np.nan)
+        display_df[col] = arr_clean
     else:
-        display_df[col] = df_predict[col]
+        display_df[col] = df_predict[col].astype(str)
 
-display_df = display_df.iloc[::-1]
-display_df.index = display_df.index.strftime("%Y-%m-%d %H:%M IST")
+display_df = display_df.iloc[::-1].copy()
+display_df.insert(
+    0, "Timestamp_IST", display_df.index.strftime("%Y-%m-%d %H:%M IST")
+)
+display_df = display_df.reset_index(drop=True)
 
 latest_candle = display_df.iloc[0]
-latest_time = display_df.index[0]
+latest_time = latest_candle["Timestamp_IST"]
 
-valid_est = display_df["DTW_Est_Close_12H"].dropna()
-latest_est_val = f"${valid_est.iloc[0]:,.2f}" if len(valid_est) > 0 else "N/A"
-latest_est_time = valid_est.index[0] if len(valid_est) > 0 else "N/A"
+valid_est = display_df.dropna(subset=["DTW_Est_Close_12H"])
+latest_est_val = (
+    f"${float(valid_est['DTW_Est_Close_12H'].iloc[0]):,.2f}"
+    if len(valid_est) > 0
+    else "N/A"
+)
+latest_est_time = (
+    str(valid_est["Timestamp_IST"].iloc[0]) if len(valid_est) > 0 else "N/A"
+)
 
 st.markdown(f"### 🔒 **LAST LOCKED CANDLE (IST):** `{latest_time}` ({source_used})")
 
 c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Locked Close Price", f"${latest_candle['Close']:,.2f}")
+c1.metric("Locked Close Price", f"${float(latest_candle['Close']):,.2f}")
 c2.metric(
     f"📐 DTW Est Close (+{forecast_horizon_hr}H)",
     latest_est_val,
     help=f"Latest strictly causal +{forecast_horizon_hr}H close estimate (at {latest_est_time}).",
 )
-c3.metric("Base HAM Normal", f"{latest_candle['HAM_Normal']:.2f}")
-c4.metric("🔭 Hubble Vel (Direct)", f"{latest_candle['HAM_Hubble_Vel_v']:.2f} km/s")
-c5.metric("🚀 Cosmic Accel (ä)", f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}")
+c3.metric("Base HAM Normal", f"{float(latest_candle['HAM_Normal']):.2f}")
+c4.metric("🔭 Hubble Vel (Direct)", f"{float(latest_candle['HAM_Hubble_Vel_v']):.2f} km/s")
+c5.metric("🚀 Cosmic Accel (ä)", f"{float(latest_candle['HAM_Cosmic_Accel_a_dotdot']):.4e}")
 
 st.divider()
 st.subheader(f"📋 Dynamic Kinematic Matrix ({len(display_df):,} Locked Candles)")
+
 st.dataframe(
     display_df,
     column_config={
+        "Timestamp_IST": st.column_config.TextColumn("Timestamp"),
         "Close": st.column_config.NumberColumn("Close Price ($)", format="$%.2f"),
         "DTW_Est_Close_12H": st.column_config.NumberColumn(
-            f"📐 DTW Est Close (+{forecast_horizon_hr}H)", format="$%.2f"
+            f"DTW Est Close (+{forecast_horizon_hr}H)", format="$%.2f"
         ),
         "DTW_Est_Move_12H_Pct": st.column_config.NumberColumn(
-            f"📈 DTW Est Move (+{forecast_horizon_hr}H %)", format="%+.2f%%"
+            f"DTW Est Move (+{forecast_horizon_hr}H %)", format="%.2f"
         ),
         "HA_Close": st.column_config.NumberColumn("HA Close ($)", format="$%.2f"),
         "Hurst_Normal": st.column_config.NumberColumn("Hurst", format="%.2f"),
         "HAM_Normal": st.column_config.NumberColumn("Base HAM Normal (Kalman)", format="%.2f"),
-        "HAM_Expansion_a": st.column_config.NumberColumn("🌌 Scale Factor a(t)", format="%.4f"),
-        "HAM_Hubble_Vel_v": st.column_config.NumberColumn("🔭 Hubble Vel (No Gaussian)", format="%.2f"),
-        "HAM_Cosmic_Accel_a_dotdot": st.column_config.NumberColumn("🚀 Cosmic Accel (ä)", format="%.4e"),
+        "HAM_Expansion_a": st.column_config.NumberColumn("Scale Factor a(t)", format="%.4f"),
+        "HAM_Hubble_Vel_v": st.column_config.NumberColumn("Hubble Vel (No Gaussian)", format="%.2f"),
+        "HAM_Cosmic_Accel_a_dotdot": st.column_config.NumberColumn("Cosmic Accel (ä)", format="%.4e"),
         "HAM_HeikinAshi": st.column_config.NumberColumn("HAM HA Signal (Kalman)", format="%.2f"),
-        "HAM_Hint": st.column_config.TextColumn("💡 HAM Hint Dynamic"),
-        "HAM_Diff_Kalman": st.column_config.NumberColumn("📊 HAM Diff (Kalman)", format="%.2f"),
-        "HAM_Velocity": st.column_config.NumberColumn("⚡ Velocity (Kalman Q=1e-6)", format="%.4f"),
-        "HAM_Acceleration": st.column_config.NumberColumn("🚀 Acceleration (Δ2)", format="%.4f"),
-        "Flip_Status": st.column_config.TextColumn("🎯 Hysteresis Lock"),
+        "HAM_Hint": st.column_config.TextColumn("HAM Hint Dynamic"),
+        "HAM_Diff_Kalman": st.column_config.NumberColumn("HAM Diff (Kalman)", format="%.2f"),
+        "HAM_Velocity": st.column_config.NumberColumn("Velocity (Kalman Q=1e-6)", format="%.4f"),
+        "HAM_Acceleration": st.column_config.NumberColumn("Acceleration (Δ2)", format="%.4f"),
+        "Flip_Status": st.column_config.TextColumn("Hysteresis Lock"),
     },
     use_container_width=True,
     height=600,
