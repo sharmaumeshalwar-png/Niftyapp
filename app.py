@@ -31,6 +31,16 @@ gaussian_sigma = st.sidebar.slider(
     help="Gaussian bell-curve smoothing applied to Hubble Velocity.",
 )
 
+# Solid Kalman Smoothing Control for Cosmic Acceleration
+cosmic_kalman_strength = st.sidebar.slider(
+    "🌌 Cosmic Accel Kalman Smoothing",
+    min_value=10.0,
+    max_value=200.0,
+    value=50.0,
+    step=5.0,
+    help="Higher value = heavier Kalman smoothing on Cosmic Acceleration (ä).",
+)
+
 if st.sidebar.button("⚡ Force Refresh Engine"):
     st.cache_data.clear()
     st.rerun()
@@ -40,6 +50,7 @@ st.sidebar.success(
     "🔒 **State Lock Engine:** ACTIVE\n\n"
     "⚡ **Base HAM Core:** KALMAN FILTER ACTIVE\n\n"
     f"🔔 **Hubble Expansion Filter:** GAUSSIAN (Sigma = {gaussian_sigma})\n\n"
+    f"🌌 **Cosmic Accel Filter:** KALMAN (Strength = {cosmic_kalman_strength})\n\n"
     "🌌 **Cosmic Expansion Columns:** ACTIVE"
 )
 
@@ -63,6 +74,23 @@ def apply_kalman_filter_custom(
         p = (1 - k) * p
         filtered_values[i] = x
     return filtered_values
+
+
+def apply_solid_kalman_smoothing(data_array, strength=50.0):
+    """Applies heavy Kalman smoothing invariant to large signal magnitudes."""
+    arr = np.asarray(data_array, dtype=float).flatten()
+    if len(arr) == 0:
+        return np.array([])
+    scale = max(np.nanmax(np.abs(arr)), 1.0)
+    norm_arr = arr / scale
+    s = max(float(strength), 1.0)
+    smoothed_norm = apply_kalman_filter_custom(
+        norm_arr,
+        initial_p=s,
+        q_val=1e-6 / s,
+        r_val=s * 2.0,
+    )
+    return smoothed_norm * scale
 
 
 def apply_gaussian_smoothing(data_array, sigma=3.0):
@@ -376,12 +404,15 @@ df["HAM_Hubble_Vel_v"] = apply_gaussian_smoothing(
     raw_hubble_vel, sigma=gaussian_sigma
 )
 
-# Column 3: Friedmann Cosmic Acceleration (a_dotdot)
+# Column 3: Friedmann Cosmic Acceleration (a_dotdot) + Solid Kalman Smoothing
 dark_energy_factor = (Lambda_const * (c_speed**2)) / 3.0
 matter_gravity_factor = (4.0 * np.pi * G_const) / 3.0
-df["HAM_Cosmic_Accel_a_dotdot"] = (
+raw_cosmic_accel = (
     dark_energy_factor - matter_gravity_factor
-) * df["HAM_Expansion_a"]
+) * df["HAM_Expansion_a"].to_numpy()
+df["HAM_Cosmic_Accel_a_dotdot"] = apply_solid_kalman_smoothing(
+    raw_cosmic_accel, strength=cosmic_kalman_strength
+)
 
 # 2. HA Path (STRICT KALMAN CORE)
 ha_close_full = np.asarray(df["HA_Close"], dtype=float).flatten()
@@ -455,7 +486,8 @@ col4.metric(
     f"{latest_candle['HAM_Hubble_Vel_v']:.2f} km/s",
 )
 col5.metric(
-    "🚀 Cosmic Accel (ä)", f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}"
+    f"🚀 Cosmic Accel (K={cosmic_kalman_strength:.0f})",
+    f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}",
 )
 
 st.divider()
@@ -486,7 +518,8 @@ st.dataframe(
             f"🔭 Hubble Vel (Gaussian σ={gaussian_sigma})", format="%.2f"
         ),
         "HAM_Cosmic_Accel_a_dotdot": st.column_config.NumberColumn(
-            "🚀 Cosmic Accel (ä)", format="%.4e"
+            f"🚀 Cosmic Accel (Kalman K={cosmic_kalman_strength:.0f})",
+            format="%.4e",
         ),
         "HAM_HeikinAshi": st.column_config.NumberColumn(
             "HAM HA Signal (Kalman)", format="%.2f"
