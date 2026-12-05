@@ -1,541 +1,154 @@
-import time
-from datetime import datetime, timedelta, timezone
-import numpy as np
-import pandas as pd
-import requests
-from scipy.ndimage import gaussian_filter1d
-import streamlit as st
+import json
+import os
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
 
-# =====================================================================
-# PAGE CONFIGURATION & HEADER
-# =====================================================================
-st.set_page_config(
-    page_title="BTC Kinematics State-Machine Engine", layout="wide"
-)
-st.title("⚡ Bitcoin (BTC-USD) Kinematics & Universe Expansion Engine")
-st.write(
-    "🎯 **1-Hour Timeframe Engine:** Continuous HAM Kinematics (Kalman Core) |"
-    " **State-Machine Lock** | **Gaussian Filtered Hubble Expansion**"
-)
-
-# Sidebar Controls
-st.sidebar.header("🔄 Live Engine Controls")
-
-# Dynamic Controls for Gaussian Smoothing
-gaussian_sigma = st.sidebar.slider(
-    "🔔 Hubble Gaussian Sigma (σ)",
-    min_value=0.5,
-    max_value=20.0,
-    value=3.0,
-    step=0.5,
-    help="Gaussian bell-curve smoothing applied to Hubble Velocity.",
-)
-
-# Solid Kalman Smoothing Control for Cosmic Acceleration
-cosmic_kalman_strength = st.sidebar.slider(
-    "🌌 Cosmic Accel Kalman Smoothing",
-    min_value=10.0,
-    max_value=200.0,
-    value=50.0,
-    step=5.0,
-    help="Higher value = heavier Kalman smoothing on Cosmic Acceleration (ä).",
-)
-
-if st.sidebar.button("⚡ Force Refresh Engine"):
-    st.cache_data.clear()
-    st.rerun()
-
-st.sidebar.success(
-    "🛡️ **Leak Protection:** ACTIVE (Strict Causal Rolling Window)\n\n"
-    "🔒 **State Lock Engine:** ACTIVE\n\n"
-    "⚡ **Base HAM Core:** KALMAN FILTER ACTIVE\n\n"
-    f"🔔 **Hubble Expansion Filter:** GAUSSIAN (Sigma = {gaussian_sigma})\n\n"
-    f"🌌 **Cosmic Accel Filter:** KALMAN (Strength = {cosmic_kalman_strength})\n\n"
-    "🌌 **Cosmic Expansion Columns:** ACTIVE"
-)
+from anthropic import Anthropic
 
 
-# =====================================================================
-# MATHEMATICAL ENGINES & FILTERS
-# =====================================================================
-def apply_kalman_filter_custom(
-    data_array, initial_p=0.50, q_val=0.0001, r_val=0.1
-):
-    """Standard Kalman Filter Engine for Core HAM Signals."""
-    arr = np.asarray(data_array, dtype=float).flatten()
-    if len(arr) == 0:
-        return np.array([])
-    x, p = arr[0], initial_p
-    filtered_values = np.empty(len(arr))
-    for i, z in enumerate(arr):
-        p = p + q_val
-        k = p / (p + r_val)
-        x = x + k * (z - x)
-        p = (1 - k) * p
-        filtered_values[i] = x
-    return filtered_values
+def get_stock_news(stock_query: str, limit: int = 8) -> list[dict]:
+    """Google News RSS se stock ki latest headlines aur timestamps fetch karta hai."""
+    encoded_q = urllib.parse.quote(f"{stock_query} stock")
+    url = f"https://news.google.com/rss/search?q={encoded_q}&hl=en-IN&gl=IN&ceid=IN:en"
+
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        xml_data = resp.read()
+
+    root = ET.fromstring(xml_data)
+    headlines = []
+    for item in root.findall("./channel/item")[:limit]:
+        title = (item.findtext("title") or "").strip()
+        pub_date = (item.findtext("pubDate") or "").strip()
+        source = (item.findtext("source") or "").strip()
+        link = (item.findtext("link") or "").strip()
+        if title:
+            headlines.append(
+                {
+                    "title": title,
+                    "published_at": pub_date,
+                    "source": source,
+                    "url": link,
+                }
+            )
+    return headlines
 
 
-def apply_solid_kalman_smoothing(data_array, strength=50.0):
-    """Applies heavy Kalman smoothing invariant to large signal magnitudes."""
-    arr = np.asarray(data_array, dtype=float).flatten()
-    if len(arr) == 0:
-        return np.array([])
-    scale = max(np.nanmax(np.abs(arr)), 1.0)
-    norm_arr = arr / scale
-    s = max(float(strength), 1.0)
-    smoothed_norm = apply_kalman_filter_custom(
-        norm_arr,
-        initial_p=s,
-        q_val=1e-6 / s,
-        r_val=s * 2.0,
-    )
-    return smoothed_norm * scale
+def analyze_stock_outcomes_with_claude(
+    stock_name: str,
+    symbol: str,
+    timeframe_horizon: str = "1 to 4 weeks",
+    extra_requirements: str = "",
+    model: str | None = None,
+) -> dict:
+    """Stock news ko Claude API ke zariye analyze karke all possible outcomes nikalta hai."""
+    api_key = os.getenv("ANTHROPIC_API_KEY")
+    if not api_key:
+        raise ValueError("ANTHROPIC_API_KEY environment variable set karein.")
 
+    model_name = model or os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5")
+    news_data = get_stock_news(stock_name, limit=8)
 
-def apply_gaussian_smoothing(data_array, sigma=3.0):
-    """Applies Gaussian 1D filter for Hubble Expansion Smoothing."""
-    arr = np.asarray(data_array, dtype=float).flatten()
-    if len(arr) == 0:
-        return np.array([])
-    return gaussian_filter1d(arr, sigma=sigma, mode="nearest")
+    client = Anthropic(api_key=api_key)
 
-
-def calculate_rolling_hurst_vectorized(price_series, window=30):
-    arr = np.asarray(price_series, dtype=float).flatten()
-    s = pd.Series(arr)
-    log_returns = np.log(s / s.shift(1)).fillna(0.0).to_numpy()
-    hurst_values = np.full(len(arr), 0.5)
-
-    if len(log_returns) < window:
-        return hurst_values
-
-    windows = np.lib.stride_tricks.sliding_window_view(
-        log_returns, window_shape=window
-    )
-    means = np.mean(windows, axis=1, keepdims=True)
-    cum_dev = np.cumsum(windows - means, axis=1)
-
-    r_val = np.ptp(cum_dev, axis=1)
-    s_val = np.std(windows, axis=1, ddof=1) + 1e-10
-    rs_ratio = r_val / s_val
-
-    valid_mask = rs_ratio > 0
-    h_calculated = np.full(len(rs_ratio), 0.5)
-    h_calculated[valid_mask] = np.log(rs_ratio[valid_mask]) / np.log(window)
-
-    hurst_values[window - 1 : window - 1 + len(h_calculated)] = np.clip(
-        h_calculated, 0.0, 1.0
-    )
-    return hurst_values
-
-
-def apply_heikin_ashi(df_in):
-    op = np.asarray(df_in["Open"], dtype=float).flatten()
-    hi = np.asarray(df_in["High"], dtype=float).flatten()
-    lo = np.asarray(df_in["Low"], dtype=float).flatten()
-    cl = np.asarray(df_in["Close"], dtype=float).flatten()
-
-    ha_close = (op + hi + lo + cl) / 4.0
-    ha_open = np.zeros(len(df_in))
-    ha_open[0] = (op[0] + cl[0]) / 2.0
-
-    for i in range(1, len(df_in)):
-        ha_open[i] = (ha_open[i - 1] + ha_close[i - 1]) / 2.0
-
-    ha_high = np.maximum(hi, np.maximum(ha_open, ha_close))
-    ha_low = np.minimum(lo, np.minimum(ha_open, ha_close))
-
-    df_out = df_in.copy()
-    df_out["HA_Open"] = ha_open
-    df_out["HA_High"] = ha_high
-    df_out["HA_Low"] = ha_low
-    df_out["HA_Close"] = ha_close
-    return df_out
-
-
-def apply_hysteresis_state_machine(df_in, reversal_threshold_pct=0.20):
-    df = df_in.copy()
-
-    # 1. Raw Velocity Computation from Kalman Filtered Diff
-    raw_velocity = df["HAM_Diff_Kalman"].diff().fillna(0.0).to_numpy()
-
-    # 2. Kalman Filtered Velocity
-    df["HAM_Velocity"] = apply_kalman_filter_custom(
-        raw_velocity, initial_p=0.50, q_val=0.000001, r_val=0.1
+    system_prompt = (
+        "You are an equity scenario and news analyst. "
+        "Base your analysis strictly on the provided stock news items and user requirements. "
+        "Do not invent guaranteed predictions or future prices. "
+        "Generate all plausible outcomes (Bullish, Base/Neutral, Bearish, and Tail/Event Risk) "
+        "with probabilities summing to 100, catalysts/triggers, invalidation/risks, and watch items. "
+        "Return strictly valid JSON."
     )
 
-    # 3. Acceleration computed from Filtered Velocity
-    df["HAM_Acceleration"] = df["HAM_Velocity"].diff().fillna(0.0)
+    user_input = {
+        "stock_name": stock_name,
+        "symbol": symbol,
+        "horizon": timeframe_horizon,
+        "user_requirements": extra_requirements or "Standard multi-scenario news breakdown.",
+        "news_headlines": news_data,
+        "output_schema": {
+            "stock": "string",
+            "symbol": "string",
+            "horizon": "string",
+            "news_summary": "string",
+            "key_catalysts": ["string"],
+            "all_possible_outcomes": [
+                {
+                    "scenario": "Bullish | Base/Neutral | Bearish | Tail Risk",
+                    "probability_pct": "number",
+                    "indicative_price_zone": "string",
+                    "rationale": "string",
+                    "confirming_triggers": ["string"],
+                    "invalidation_or_risks": ["string"],
+                }
+            ],
+            "monitoring_checklist": ["string"],
+            "disclaimer": "Educational scenario analysis only, not investment advice.",
+        },
+    }
 
-    diff_vals = df["HAM_Diff_Kalman"].to_numpy()
-    states = []
+    response = client.messages.create(
+        model=model_name,
+        max_tokens=1800,
+        temperature=0.2,
+        system=system_prompt,
+        messages=[
+            {
+                "role": "user",
+                "content": json.dumps(user_input, ensure_ascii=False, indent=2),
+            }
+        ],
+    )
 
-    current_state = "🟡 INITIALIZING"
-    peak_val = diff_vals[0]
-    trough_val = diff_vals[0]
+    raw_output = "".join(
+        block.text for block in response.content if getattr(block, "type", "") == "text"
+    ).strip()
 
-    for i in range(len(diff_vals)):
-        val = diff_vals[i]
+    if raw_output.startswith("```"):
+        lines = raw_output.splitlines()
+        raw_output = "\n".join(
+            line for line in lines if not line.strip().startswith("```")
+        ).strip()
 
-        if i == 0:
-            states.append("🟡 INITIALIZING")
-            continue
+    return json.loads(raw_output)
 
-        if val > peak_val:
-            peak_val = val
-        if val < trough_val:
-            trough_val = val
 
-        peak_drop_trigger = peak_val - (
-            abs(peak_val) * reversal_threshold_pct + 1.0
+def show_results(report: dict) -> None:
+    print(
+        f"\n=== {report.get('stock')} ({report.get('symbol')}) | Horizon: {report.get('horizon')} ==="
+    )
+    print(f"News Summary: {report.get('news_summary')}\n")
+
+    print("Key Catalysts:")
+    for c in report.get("key_catalysts", []):
+        print(f"  - {c}")
+
+    print("\nAll Possible Outcomes:")
+    for i, item in enumerate(report.get("all_possible_outcomes", []), start=1):
+        print(
+            f"\n{i}. {item.get('scenario')} — {item.get('probability_pct')}% | Zone: {item.get('indicative_price_zone')}"
         )
-        trough_rise_trigger = trough_val + (
-            abs(trough_val) * reversal_threshold_pct + 1.0
-        )
+        print(f"   Rationale: {item.get('rationale')}")
+        if item.get("confirming_triggers"):
+            print(f"   Triggers: {', '.join(item['confirming_triggers'])}")
+        if item.get("invalidation_or_risks"):
+            print(f"   Invalidation / Risks: {', '.join(item['invalidation_or_risks'])}")
 
-        if current_state in ["🟡 INITIALIZING", "🟢 STRONG BULLISH TREND"]:
-            if val < peak_drop_trigger:
-                current_state = "🔴 STRONG BEARISH TREND (Rally Stopped)"
-                trough_val = val
-            else:
-                current_state = "🟢 STRONG BULLISH TREND"
+    if report.get("monitoring_checklist"):
+        print("\nMonitoring Checklist:")
+        for m in report["monitoring_checklist"]:
+            print(f"  - {m}")
 
-        elif current_state == "🔴 STRONG BEARISH TREND (Rally Stopped)":
-            if val > trough_rise_trigger:
-                current_state = "🟢 STRONG BULLISH TREND"
-                peak_val = val
-            else:
-                current_state = "🔴 STRONG BEARISH TREND (Rally Stopped)"
-
-        states.append(current_state)
-
-    df["Flip_Status"] = states
-    return df
+    print(f"\nDisclaimer: {report.get('disclaimer', '')}\n")
 
 
-def calculate_dynamic_hints(df_in):
-    """Generates dynamic market structure hints."""
-    df = df_in.copy()
-    hints = []
-    for h_norm, h_diff in zip(df["HAM_Normal"], df["HAM_Diff_Kalman"]):
-        if h_diff > 1.0:
-            hints.append("🔥 Strong Bullish Expansion")
-        elif h_diff < -1.0:
-            hints.append("❄️ Bearish Expansion")
-        elif abs(h_diff) <= 0.2:
-            hints.append("🎯 Equilibrium Zone")
-        else:
-            hints.append("⚖️ Neutral Momentum")
-
-    df["HAM_Hint"] = hints
-    return df
-
-
-# =====================================================================
-# DUAL-SOURCE DATA FETCH ENGINE
-# =====================================================================
-@st.cache_data(ttl=3600)
-def fetch_binance_data(start_ts, end_ts):
-    endpoint = "https://api.binance.com/api/v3/klines"
-    all_candles = []
-    current_start = start_ts
-    headers = {"User-Agent": "Mozilla/5.0"}
-
-    while current_start < end_ts:
-        params = {
-            "symbol": "BTCUSDT",
-            "interval": "1h",
-            "startTime": current_start,
-            "limit": 1000,
-        }
-        res = requests.get(
-            endpoint, params=params, headers=headers, timeout=10
-        ).json()
-
-        if not isinstance(res, list) or len(res) == 0:
-            break
-
-        all_candles.extend(res)
-        last_candle_time = res[-1][0]
-        if last_candle_time <= current_start:
-            break
-        current_start = last_candle_time + 1
-        time.sleep(0.02)
-
-    if len(all_candles) < 2000:
-        return None
-
-    cols = [
-        "OpenTime",
-        "Open",
-        "High",
-        "Low",
-        "Close",
-        "Volume",
-        "CloseTime",
-        "QuoteVolume",
-        "Trades",
-        "TakerBase",
-        "TakerQuote",
-        "Ignore",
-    ]
-    df_raw = pd.DataFrame(all_candles, columns=cols)
-    num_cols = ["Open", "High", "Low", "Close", "Volume"]
-    df_raw[num_cols] = df_raw[num_cols].astype(float)
-    df_raw["Timestamp"] = pd.to_datetime(
-        df_raw["OpenTime"], unit="ms", utc=True
+if __name__ == "__main__":
+    # Apni zaroorat ke hisaab se yahan stock, timeframe, aur requirements badlein:
+    result = analyze_stock_outcomes_with_claude(
+        stock_name="Reliance Industries",
+        symbol="RELIANCE.NS",
+        timeframe_horizon="1 to 4 weeks",
+        extra_requirements="Focus on retail/telecom/O2C news, earnings triggers, and strict risk invalidation.",
     )
-    df_raw.set_index("Timestamp", inplace=True)
-    return df_raw[["Open", "High", "Low", "Close", "Volume"]]
-
-
-@st.cache_data(ttl=3600)
-def fetch_coinbase_data(start_dt, now_dt):
-    endpoint = "https://api.exchange.coinbase.com/products/BTC-USD/candles"
-    headers = {"User-Agent": "Mozilla/5.0"}
-    current_end = now_dt
-    all_candles = []
-
-    while current_end > start_dt:
-        current_start = max(start_dt, current_end - timedelta(hours=300))
-        params = {
-            "granularity": 3600,
-            "start": current_start.isoformat(),
-            "end": current_end.isoformat(),
-        }
-        res = requests.get(
-            endpoint, params=params, headers=headers, timeout=10
-        ).json()
-
-        if isinstance(res, list) and len(res) > 0:
-            all_candles.extend(res)
-        else:
-            break
-
-        current_end = current_start
-        time.sleep(0.05)
-
-    if len(all_candles) == 0:
-        return None
-
-    cols = ["time", "Low", "High", "Open", "Close", "Volume"]
-    df_raw = pd.DataFrame(all_candles, columns=cols)
-    num_cols = ["Open", "High", "Low", "Close", "Volume"]
-    df_raw[num_cols] = df_raw[num_cols].astype(float)
-    df_raw["Timestamp"] = pd.to_datetime(df_raw["time"], unit="s", utc=True)
-    df_raw.set_index("Timestamp", inplace=True)
-    df_raw.sort_index(ascending=True, inplace=True)
-    return df_raw[["Open", "High", "Low", "Close", "Volume"]]
-
-
-def get_robust_2year_hourly():
-    now = datetime.now(timezone.utc)
-    start_dt = now - timedelta(days=730)
-
-    try:
-        df = fetch_binance_data(
-            int(start_dt.timestamp() * 1000), int(now.timestamp() * 1000)
-        )
-        if df is not None and len(df) >= 5000:
-            return df, "Binance REST API"
-    except Exception:
-        pass
-
-    df = fetch_coinbase_data(start_dt, now)
-    if df is not None and len(df) >= 2000:
-        return df, "Coinbase Pro API (Fallback)"
-
-    raise ValueError(
-        "Both primary and fallback endpoints failed to return sufficient"
-        " candles."
-    )
-
-
-# Fetch Data
-try:
-    with st.spinner("🔄 Fetching Data & Computing Kinematics Engine..."):
-        df, source_used = get_robust_2year_hourly()
-        df.sort_index(inplace=True)
-        df = df[~df.index.duplicated(keep="first")]
-        df = df.iloc[:-1]
-        df.index = df.index.tz_convert("Asia/Kolkata")
-
-except Exception as e:
-    st.error(f"🚨 Data Engine Error: {e}")
-    st.stop()
-
-
-# =====================================================================
-# FULL KINEMATICS & UNIVERSE EXPANSION FORMULAS
-# =====================================================================
-df = apply_heikin_ashi(df)
-
-# 1. Base Normal Path (STRICT KALMAN CORE)
-normal_close_full = np.asarray(df["Close"], dtype=float).flatten()
-df["Hurst_Normal"] = calculate_rolling_hurst_vectorized(
-    normal_close_full, window=30
-)
-kalman_base_normal = apply_kalman_filter_custom(
-    normal_close_full, initial_p=50.0, q_val=0.0005, r_val=0.2
-)
-momentum_normal = apply_kalman_filter_custom(
-    normal_close_full - kalman_base_normal,
-    initial_p=0.50,
-    q_val=0.001,
-    r_val=0.1,
-)
-df["HAM_Normal"] = momentum_normal * (df["Hurst_Normal"].to_numpy() * 2.0)
-
-# ---------------------------------------------------------------------
-# 🌌 UNIVERSE EXPANSION FORMULAS ON HAM_NORMAL BASELINE
-# ---------------------------------------------------------------------
-H0_const = 70.0  # Hubble Constant (km/s/Mpc)
-Lambda_const = 1.1056e-52  # Cosmological Constant (m^-2)
-c_speed = 299792458.0  # Speed of Light (m/s)
-G_const = 6.6743e-11  # Gravitational Constant (m^3 kg^-1 s^-2)
-
-# Column 1: Scale Factor a(t)
-df["HAM_Expansion_a"] = np.abs(df["HAM_Normal"]) + 1.0
-
-# Column 2: Hubble Recession Velocity v (GAUSSIAN FILTER APPLIED HERE)
-raw_hubble_vel = H0_const * df["HAM_Expansion_a"].to_numpy()
-df["HAM_Hubble_Vel_v"] = apply_gaussian_smoothing(
-    raw_hubble_vel, sigma=gaussian_sigma
-)
-
-# Column 3: Friedmann Cosmic Acceleration (a_dotdot) + Solid Kalman Smoothing
-dark_energy_factor = (Lambda_const * (c_speed**2)) / 3.0
-matter_gravity_factor = (4.0 * np.pi * G_const) / 3.0
-raw_cosmic_accel = (
-    dark_energy_factor - matter_gravity_factor
-) * df["HAM_Expansion_a"].to_numpy()
-df["HAM_Cosmic_Accel_a_dotdot"] = apply_solid_kalman_smoothing(
-    raw_cosmic_accel, strength=cosmic_kalman_strength
-)
-
-# 2. HA Path (STRICT KALMAN CORE)
-ha_close_full = np.asarray(df["HA_Close"], dtype=float).flatten()
-df["Hurst_HA"] = calculate_rolling_hurst_vectorized(ha_close_full, window=30)
-kalman_base_ha = apply_kalman_filter_custom(
-    ha_close_full, initial_p=50.0, q_val=0.0005, r_val=0.2
-)
-momentum_ha = apply_kalman_filter_custom(
-    ha_close_full - kalman_base_ha, initial_p=0.50, q_val=0.001, r_val=0.1
-)
-df["HAM_HeikinAshi"] = momentum_ha * (df["Hurst_HA"].to_numpy() * 2.0)
-
-# Raw HAM Diff & Filtered Diff (Kalman)
-df["HAM_Diff_Raw"] = df["HAM_Normal"] - df["HAM_HeikinAshi"]
-df["HAM_Diff_Kalman"] = apply_kalman_filter_custom(
-    df["HAM_Diff_Raw"].to_numpy(), initial_p=0.50, q_val=0.0001, r_val=0.1
-)
-
-# Apply State Machine
-df = apply_hysteresis_state_machine(df, reversal_threshold_pct=0.20)
-
-# Dynamic Hints
-df = calculate_dynamic_hints(df)
-
-# =====================================================================
-# DISPLAY MATRIX & METRICS
-# =====================================================================
-total_candles = len(df)
-split_idx = int(total_candles * 0.50)
-df_predict = df.iloc[split_idx:].copy()
-
-clean_cols = [
-    "Close",
-    "HA_Close",
-    "Hurst_Normal",
-    "HAM_Normal",
-    "HAM_Expansion_a",
-    "HAM_Hubble_Vel_v",
-    "HAM_Cosmic_Accel_a_dotdot",
-    "HAM_HeikinAshi",
-    "HAM_Hint",
-    "HAM_Diff_Kalman",
-    "HAM_Velocity",
-    "HAM_Acceleration",
-    "Flip_Status",
-]
-
-display_df = pd.DataFrame(index=df_predict.index)
-
-for col in clean_cols:
-    if col not in ["Flip_Status", "HAM_Hint"]:
-        display_df[col] = np.asarray(df_predict[col], dtype=float).flatten()
-    else:
-        display_df[col] = df_predict[col]
-
-display_df = display_df.iloc[::-1]
-display_df.index = display_df.index.strftime("%Y-%m-%d %H:%M IST")
-
-latest_candle = display_df.iloc[0]
-latest_time = display_df.index[0]
-
-st.markdown(f"### 🔒 **LAST LOCKED CANDLE (IST):** `{latest_time}`")
-
-# Metrics Cards
-col1, col2, col3, col4, col5 = st.columns(5)
-col1.metric("Locked Close Price", f"${latest_candle['Close']:,.2f}")
-col2.metric("Base HAM Normal", f"{latest_candle['HAM_Normal']:.2f}")
-col3.metric("🌌 Scale Factor (a)", f"{latest_candle['HAM_Expansion_a']:.4f}")
-col4.metric(
-    f"🔭 Hubble Vel (σ={gaussian_sigma})",
-    f"{latest_candle['HAM_Hubble_Vel_v']:.2f} km/s",
-)
-col5.metric(
-    f"🚀 Cosmic Accel (K={cosmic_kalman_strength:.0f})",
-    f"{latest_candle['HAM_Cosmic_Accel_a_dotdot']:.4e}",
-)
-
-st.divider()
-
-# Interactive Data Frame
-st.subheader(
-    f"📋 Dynamic Kinematic Matrix ({len(display_df):,} Locked Candles)"
-)
-st.dataframe(
-    display_df,
-    column_config={
-        "Close": st.column_config.NumberColumn(
-            "Close Price ($)", format="$%.2f"
-        ),
-        "HA_Close": st.column_config.NumberColumn(
-            "HA Close ($)", format="$%.2f"
-        ),
-        "Hurst_Normal": st.column_config.NumberColumn(
-            "Hurst", format="%.2f"
-        ),
-        "HAM_Normal": st.column_config.NumberColumn(
-            "Base HAM Normal (Kalman)", format="%.2f"
-        ),
-        "HAM_Expansion_a": st.column_config.NumberColumn(
-            "🌌 Scale Factor a(t)", format="%.4f"
-        ),
-        "HAM_Hubble_Vel_v": st.column_config.NumberColumn(
-            f"🔭 Hubble Vel (Gaussian σ={gaussian_sigma})", format="%.2f"
-        ),
-        "HAM_Cosmic_Accel_a_dotdot": st.column_config.NumberColumn(
-            f"🚀 Cosmic Accel (Kalman K={cosmic_kalman_strength:.0f})",
-            format="%.4e",
-        ),
-        "HAM_HeikinAshi": st.column_config.NumberColumn(
-            "HAM HA Signal (Kalman)", format="%.2f"
-        ),
-        "HAM_Hint": st.column_config.TextColumn("💡 HAM Hint Dynamic"),
-        "HAM_Diff_Kalman": st.column_config.NumberColumn(
-            "📊 HAM Diff (Kalman)", format="%.2f"
-        ),
-        "HAM_Velocity": st.column_config.NumberColumn(
-            "⚡ Velocity (Kalman Q=1e-6)", format="%.4f"
-        ),
-        "HAM_Acceleration": st.column_config.NumberColumn(
-            "🚀 Acceleration (Δ2)", format="%.4f"
-        ),
-        "Flip_Status": st.column_config.TextColumn("🎯 Hysteresis Lock"),
-    },
-    use_container_width=True,
-    height=600,
-)
+    show_results(result)
