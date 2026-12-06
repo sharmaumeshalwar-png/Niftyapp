@@ -6,8 +6,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="HAM Kalman + Coppock (100:110:140)", layout="wide")
-st.title("HAM Kalman + Coppock (100:110:140)")
+st.set_page_config(page_title="HAM Kalman + MACD", layout="wide")
+st.title("HAM Kalman + MACD (Based on HAM Value)")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -52,33 +52,12 @@ def calculate_rolling_hurst_vectorized(price_series, window=30):
     return hurst_values
 
 
-def wma_series(series: pd.Series, period: int) -> pd.Series:
-    s = pd.Series(series, dtype=float)
-    weights = np.arange(1, period + 1, dtype=float)
-    weight_sum = weights.sum()
-
-    def _wma(x):
-        return np.dot(x, weights) / weight_sum
-
-    return s.rolling(window=period, min_periods=period).apply(_wma, raw=True)
-
-
-def calculate_coppock_100_110_140(series: pd.Series) -> pd.DataFrame:
-    """Coppock with 100:110:140 -> WMA(100) of ROC(110) + ROC(140)."""
-    s = pd.Series(series, dtype=float)
-    roc_110 = ((s - s.shift(110)) / s.shift(110).replace(0, np.nan)) * 100.0
-    roc_140 = ((s - s.shift(140)) / s.shift(140).replace(0, np.nan)) * 100.0
-    roc_sum = roc_110 + roc_140
-    coppock = wma_series(roc_sum, 100)
-    return pd.DataFrame(
-        {
-            "P1_WMA": 100.0,
-            "P2_ROC1": 110.0,
-            "P3_ROC2": 140.0,
-            "Coppock": coppock,
-        },
-        index=s.index,
-    )
+def calculate_macd_from_ham(ham_series: pd.Series, fast: int = 12, slow: int = 26) -> pd.Series:
+    """Causal MACD computed strictly from HAM_Kalman series."""
+    s = pd.Series(ham_series, dtype=float)
+    ema_fast = s.ewm(span=fast, adjust=False).mean()
+    ema_slow = s.ewm(span=slow, adjust=False).mean()
+    return ema_fast - ema_slow
 
 
 @st.cache_data(ttl=3600)
@@ -184,16 +163,13 @@ ham_kalman = momentum * (hurst_arr * 2.0)
 
 df["Hurst"] = hurst_arr
 df["HAM_Kalman"] = ham_kalman
+df["MACD"] = calculate_macd_from_ham(df["HAM_Kalman"], fast=12, slow=26)
 
-coppock_df = calculate_coppock_100_110_140(df["HAM_Kalman"])
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = df["Hurst"]
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
-out_df["Coppock"] = coppock_df["Coppock"]
-out_df["100"] = coppock_df["P1_WMA"]
-out_df["110"] = coppock_df["P2_ROC1"]
-out_df["140"] = coppock_df["P3_ROC2"]
+out_df["MACD"] = df["MACD"]
 
 out_df = out_df.iloc[::-1]
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
@@ -203,11 +179,6 @@ c1, c2, c3, c4 = st.columns(4)
 c1.metric("Close", f"{latest['Close']:.2f}")
 c2.metric("Hurst", f"{latest['Hurst']:.4f}")
 c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
-c4.metric("Coppock", f"{latest['Coppock']:.4f}")
-
-p1, p2, p3 = st.columns(3)
-p1.metric("100", f"{latest['100']:.0f}")
-p2.metric("110", f"{latest['110']:.0f}")
-p3.metric("140", f"{latest['140']:.0f}")
+c4.metric("MACD", f"{latest['MACD']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
