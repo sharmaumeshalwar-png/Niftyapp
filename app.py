@@ -6,8 +6,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="HAM Kalman + MACD", layout="wide")
-st.title("HAM Kalman + MACD (Based on HAM Value)")
+st.set_page_config(page_title="HAM Kalman + MACD, Signal, Historical", layout="wide")
+st.title("HAM Kalman + MACD, Signal & Historical")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -52,12 +52,24 @@ def calculate_rolling_hurst_vectorized(price_series, window=30):
     return hurst_values
 
 
-def calculate_macd_from_ham(ham_series: pd.Series, fast: int = 12, slow: int = 26) -> pd.Series:
-    """Causal MACD computed strictly from HAM_Kalman series."""
+def calculate_macd_bundle(
+    ham_series: pd.Series, fast: int = 12, slow: int = 26, signal_period: int = 9
+) -> pd.DataFrame:
+    """Causal MACD, Signal, and Historical (Histogram) strictly from HAM_Kalman."""
     s = pd.Series(ham_series, dtype=float)
     ema_fast = s.ewm(span=fast, adjust=False).mean()
     ema_slow = s.ewm(span=slow, adjust=False).mean()
-    return ema_fast - ema_slow
+    macd = ema_fast - ema_slow
+    signal = macd.ewm(span=signal_period, adjust=False).mean()
+    historical = macd - signal
+    return pd.DataFrame(
+        {
+            "MACD": macd,
+            "Signal": signal,
+            "Historical": historical,
+        },
+        index=s.index,
+    )
 
 
 @st.cache_data(ttl=3600)
@@ -163,22 +175,27 @@ ham_kalman = momentum * (hurst_arr * 2.0)
 
 df["Hurst"] = hurst_arr
 df["HAM_Kalman"] = ham_kalman
-df["MACD"] = calculate_macd_from_ham(df["HAM_Kalman"], fast=12, slow=26)
+
+macd_df = calculate_macd_bundle(df["HAM_Kalman"], fast=12, slow=26, signal_period=9)
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = df["Hurst"]
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
-out_df["MACD"] = df["MACD"]
+out_df["MACD"] = macd_df["MACD"]
+out_df["Signal"] = macd_df["Signal"]
+out_df["Historical"] = macd_df["Historical"]
 
 out_df = out_df.iloc[::-1]
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 
 latest = out_df.iloc[0]
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5, c6 = st.columns(6)
 c1.metric("Close", f"{latest['Close']:.2f}")
 c2.metric("Hurst", f"{latest['Hurst']:.4f}")
 c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("MACD", f"{latest['MACD']:.4f}")
+c5.metric("Signal", f"{latest['Signal']:.4f}")
+c6.metric("Historical", f"{latest['Historical']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
