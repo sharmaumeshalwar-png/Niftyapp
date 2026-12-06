@@ -6,8 +6,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="HAM Kalman + MACD (7, 21, 9)", layout="wide")
-st.title("HAM Kalman + MACD (7, 21, 9)")
+st.set_page_config(page_title="HAM Kalman + MACD (7, 21, 3)", layout="wide")
+st.title("HAM Kalman + MACD (7, 21, 3)")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -53,7 +53,7 @@ def calculate_rolling_hurst_vectorized(price_series, window=30):
 
 
 def calculate_macd_bundle(
-    ham_series: pd.Series, fast: int = 7, slow: int = 21, signal_period: int = 9
+    ham_series: pd.Series, fast: int = 7, slow: int = 21, signal_period: int = 3
 ) -> pd.DataFrame:
     """Causal MACD, Signal, and Historical (Histogram) strictly from HAM_Kalman."""
     s = pd.Series(ham_series, dtype=float)
@@ -176,7 +176,7 @@ ham_kalman = momentum * (hurst_arr * 2.0)
 df["Hurst"] = hurst_arr
 df["HAM_Kalman"] = ham_kalman
 
-macd_df = calculate_macd_bundle(df["HAM_Kalman"], fast=7, slow=21, signal_period=9)
+macd_df = calculate_macd_bundle(df["HAM_Kalman"], fast=7, slow=21, signal_period=3)
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
