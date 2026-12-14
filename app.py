@@ -6,8 +6,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="HAM Kalman + MACD (7, 35, 9) + VWAP", layout="wide")
-st.title("HAM Kalman + MACD (7, 35, 9) + VWAP")
+st.set_page_config(page_title="HAM Kalman + ATR Trailing Stop + VWAP", layout="wide")
+st.title("HAM Kalman + ATR Trailing Stop + VWAP")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -52,24 +52,45 @@ def calculate_rolling_hurst_vectorized(price_series, window=30):
     return hurst_values
 
 
-def calculate_macd_bundle(
-    ham_series: pd.Series, fast: int = 7, slow: int = 35, signal_period: int = 9
-) -> pd.DataFrame:
-    """Causal MACD, Signal, and Historical (Histogram) strictly from HAM_Kalman."""
-    s = pd.Series(ham_series, dtype=float)
-    ema_fast = s.ewm(span=fast, adjust=False).mean()
-    ema_slow = s.ewm(span=slow, adjust=False).mean()
-    macd = ema_fast - ema_slow
-    signal = macd.ewm(span=signal_period, adjust=False).mean()
-    historical = macd - signal
-    return pd.DataFrame(
-        {
-            "MACD": macd,
-            "Signal": signal,
-            "Historical": historical,
-        },
-        index=s.index,
-    )
+def calculate_atr_trailing_stop_from_ham(
+    ham_series: pd.Series, period: int = 14, multiplier: float = 2.0
+) -> pd.Series:
+    """Causal ATR Trailing Stop computed strictly from HAM_Kalman."""
+    ham = pd.Series(ham_series, dtype=float).to_numpy()
+    n = len(ham)
+    if n == 0:
+        return pd.Series(dtype=float)
+
+    tr = np.zeros(n, dtype=float)
+    tr[1:] = np.abs(np.diff(ham))
+    atr = pd.Series(tr).rolling(window=period, min_periods=1).mean().to_numpy()
+
+    trail = np.empty(n, dtype=float)
+    # Initialize causally on bar 0
+    is_bull = ham[0] >= 0.0
+    trail[0] = ham[0] - multiplier * atr[0] if is_bull else ham[0] + multiplier * atr[0]
+
+    for i in range(1, n):
+        loss = multiplier * atr[i]
+        prev_stop = trail[i - 1]
+        cur_ham = ham[i]
+
+        if is_bull:
+            new_stop = cur_ham - loss
+            if cur_ham > prev_stop:
+                trail[i] = max(prev_stop, new_stop)
+            else:
+                is_bull = False
+                trail[i] = cur_ham + loss
+        else:
+            new_stop = cur_ham + loss
+            if cur_ham < prev_stop:
+                trail[i] = min(prev_stop, new_stop)
+            else:
+                is_bull = True
+                trail[i] = cur_ham - loss
+
+    return pd.Series(trail, index=ham_series.index, dtype=float)
 
 
 def calculate_vwap_from_ham(ham_series: pd.Series, volume_series: pd.Series) -> pd.Series:
@@ -184,30 +205,27 @@ ham_kalman = momentum * (hurst_arr * 2.0)
 
 df["Hurst"] = hurst_arr
 df["HAM_Kalman"] = ham_kalman
-
-macd_df = calculate_macd_bundle(df["HAM_Kalman"], fast=7, slow=35, signal_period=9)
-vwap_ham = calculate_vwap_from_ham(df["HAM_Kalman"], df["Volume"])
+df["ATR_Trailing_Stop"] = calculate_atr_trailing_stop_from_ham(
+    df["HAM_Kalman"], period=14, multiplier=2.0
+)
+df["VWAP"] = calculate_vwap_from_ham(df["HAM_Kalman"], df["Volume"])
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = df["Hurst"]
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
-out_df["MACD"] = macd_df["MACD"]
-out_df["Signal"] = macd_df["Signal"]
-out_df["Historical"] = macd_df["Historical"]
-out_df["VWAP"] = vwap_ham
+out_df["ATR_Trailing_Stop"] = df["ATR_Trailing_Stop"]
+out_df["VWAP"] = df["VWAP"]
 
 out_df = out_df.iloc[::-1]
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 
 latest = out_df.iloc[0]
-c1, c2, c3, c4, c5, c6, c7 = st.columns(7)
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Close", f"{latest['Close']:.2f}")
 c2.metric("Hurst", f"{latest['Hurst']:.4f}")
 c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
-c4.metric("MACD", f"{latest['MACD']:.4f}")
-c5.metric("Signal", f"{latest['Signal']:.4f}")
-c6.metric("Historical", f"{latest['Historical']:.4f}")
-c7.metric("VWAP", f"{latest['VWAP']:.4f}")
+c4.metric("ATR_Trailing_Stop", f"{latest['ATR_Trailing_Stop']:.4f}")
+c5.metric("VWAP", f"{latest['VWAP']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
