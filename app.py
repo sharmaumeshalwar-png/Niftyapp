@@ -6,8 +6,8 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="HAM Kalman + SuperTrend + VWAP", layout="wide")
-st.title("HAM Kalman + SuperTrend + VWAP")
+st.set_page_config(page_title="HAM Kalman + SuperTrend + ZigZag", layout="wide")
+st.title("HAM Kalman + SuperTrend + ZigZag")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -108,13 +108,42 @@ def calculate_supertrend_from_ham(
     return pd.Series(supertrend, index=ham_series.index, dtype=float)
 
 
-def calculate_vwap_from_ham(ham_series: pd.Series, volume_series: pd.Series) -> pd.Series:
-    """Causal cumulative VWAP computed strictly with HAM_Kalman as base."""
-    ham = pd.Series(ham_series, dtype=float)
-    vol = pd.Series(volume_series, dtype=float).fillna(0.0)
-    cum_vol = vol.cumsum().replace(0.0, np.nan)
-    cum_pv = (ham * vol).cumsum()
-    return cum_pv / cum_vol
+def calculate_zigzag_from_ham(
+    ham_series: pd.Series, reversal_pct: float = 0.25, min_swing: float = 1.0
+) -> pd.Series:
+    """Strictly causal (non-repainting) ZigZag swing tracker computed from HAM_Kalman."""
+    ham = pd.Series(ham_series, dtype=float).to_numpy()
+    n = len(ham)
+    if n == 0:
+        return pd.Series(dtype=float)
+
+    zz = np.empty(n, dtype=float)
+    zz[0] = ham[0]
+
+    # direction: 1 = tracking upward leg toward peak, -1 = tracking downward leg toward trough
+    direction = 1 if n > 1 and ham[1] >= ham[0] else -1
+    extreme_val = ham[0]
+
+    for i in range(1, n):
+        val = ham[i]
+        if direction == 1:
+            if val >= extreme_val:
+                extreme_val = val
+            threshold = max(abs(extreme_val) * reversal_pct, min_swing)
+            if (extreme_val - val) >= threshold:
+                direction = -1
+                extreme_val = val
+            zz[i] = extreme_val
+        else:
+            if val <= extreme_val:
+                extreme_val = val
+            threshold = max(abs(extreme_val) * reversal_pct, min_swing)
+            if (val - extreme_val) >= threshold:
+                direction = 1
+                extreme_val = val
+            zz[i] = extreme_val
+
+    return pd.Series(zz, index=ham_series.index, dtype=float)
 
 
 @st.cache_data(ttl=3600)
@@ -223,14 +252,16 @@ df["HAM_Kalman"] = ham_kalman
 df["SuperTrend"] = calculate_supertrend_from_ham(
     df["HAM_Kalman"], period=10, multiplier=3.0
 )
-df["VWAP"] = calculate_vwap_from_ham(df["HAM_Kalman"], df["Volume"])
+df["ZigZag"] = calculate_zigzag_from_ham(
+    df["HAM_Kalman"], reversal_pct=0.25, min_swing=1.0
+)
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = df["Hurst"]
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
 out_df["SuperTrend"] = df["SuperTrend"]
-out_df["VWAP"] = df["VWAP"]
+out_df["ZigZag"] = df["ZigZag"]
 
 out_df = out_df.iloc[::-1]
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
@@ -241,6 +272,6 @@ c1.metric("Close", f"{latest['Close']:.2f}")
 c2.metric("Hurst", f"{latest['Hurst']:.4f}")
 c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
-c5.metric("VWAP", f"{latest['VWAP']:.4f}")
+c5.metric("ZigZag", f"{latest['ZigZag']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
