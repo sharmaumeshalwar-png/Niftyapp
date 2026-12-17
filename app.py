@@ -6,8 +6,10 @@ import pandas as pd
 import requests
 import streamlit as st
 
-st.set_page_config(page_title="HAM Kalman + SuperTrend + TRIX + ADX", layout="wide")
-st.title("HAM Kalman + SuperTrend + TRIX + ADX")
+st.set_page_config(
+    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI", layout="wide"
+)
+st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -118,8 +120,8 @@ def calculate_trix_from_ham(ham_series: pd.Series, period: int = 15) -> pd.Serie
     return ((ema3 - prev_ema3) / prev_ema3) * 100.0
 
 
-def calculate_adx_from_ham(ham_series: pd.Series, period: int = 14) -> pd.Series:
-    """Causal ADX computed strictly from HAM_Kalman."""
+def calculate_adx_di_from_ham(ham_series: pd.Series, period: int = 14) -> pd.DataFrame:
+    """Causal ADX, Plus_DI, Minus_DI, and DI_Diff computed strictly from HAM_Kalman."""
     s = pd.Series(ham_series, dtype=float)
     diff = s.diff().fillna(0.0)
 
@@ -129,12 +131,23 @@ def calculate_adx_from_ham(ham_series: pd.Series, period: int = 14) -> pd.Series
 
     alpha = 1.0 / period
     atr_smooth = tr.ewm(alpha=alpha, adjust=False).mean().replace(0.0, np.nan)
-    plus_di = 100.0 * (plus_dm.ewm(alpha=alpha, adjust=False).mean() / atr_smooth)
-    minus_di = 100.0 * (minus_dm.ewm(alpha=alpha, adjust=False).mean() / atr_smooth)
+    plus_di = (100.0 * (plus_dm.ewm(alpha=alpha, adjust=False).mean() / atr_smooth)).fillna(0.0)
+    minus_di = (100.0 * (minus_dm.ewm(alpha=alpha, adjust=False).mean() / atr_smooth)).fillna(0.0)
+    di_diff = plus_di - minus_di
 
     di_sum = (plus_di + minus_di).replace(0.0, np.nan)
     dx = 100.0 * ((plus_di - minus_di).abs() / di_sum)
-    return dx.ewm(alpha=alpha, adjust=False).mean().fillna(0.0)
+    adx = dx.ewm(alpha=alpha, adjust=False).mean().fillna(0.0)
+
+    return pd.DataFrame(
+        {
+            "ADX": adx,
+            "Plus_DI": plus_di,
+            "Minus_DI": minus_di,
+            "DI_Diff": di_diff,
+        },
+        index=s.index,
+    )
 
 
 @st.cache_data(ttl=3600)
@@ -244,7 +257,8 @@ df["SuperTrend"] = calculate_supertrend_from_ham(
     df["HAM_Kalman"], period=10, multiplier=3.0
 )
 df["TRIX"] = calculate_trix_from_ham(df["HAM_Kalman"], period=15)
-df["ADX"] = calculate_adx_from_ham(df["HAM_Kalman"], period=14)
+
+adx_df = calculate_adx_di_from_ham(df["HAM_Kalman"], period=14)
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
@@ -252,18 +266,26 @@ out_df["Hurst"] = df["Hurst"]
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
 out_df["SuperTrend"] = df["SuperTrend"]
 out_df["TRIX"] = df["TRIX"]
-out_df["ADX"] = df["ADX"]
+out_df["ADX"] = adx_df["ADX"]
+out_df["Plus_DI"] = adx_df["Plus_DI"]
+out_df["Minus_DI"] = adx_df["Minus_DI"]
+out_df["DI_Diff"] = adx_df["DI_Diff"]
 
 out_df = out_df.iloc[::-1]
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 
 latest = out_df.iloc[0]
-c1, c2, c3, c4, c5, c6 = st.columns(6)
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Close", f"{latest['Close']:.2f}")
 c2.metric("Hurst", f"{latest['Hurst']:.4f}")
 c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
 c5.metric("TRIX", f"{latest['TRIX']:.4f}")
-c6.metric("ADX", f"{latest['ADX']:.4f}")
+
+d1, d2, d3, d4 = st.columns(4)
+d1.metric("ADX", f"{latest['ADX']:.4f}")
+d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
+d3.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
+d4.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
