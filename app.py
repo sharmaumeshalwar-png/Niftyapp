@@ -6,10 +6,10 @@ import streamlit as st
 import yfinance as yf
 
 st.set_page_config(
-    page_title="Nifty 50 — HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_Kalman_50",
+    page_title="Nifty 50 — HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_Kalman",
     layout="wide",
 )
-st.title("Nifty 50 (^NSEI) — HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_Kalman_50")
+st.title("Nifty 50 (^NSEI) — HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_Kalman")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -196,9 +196,15 @@ df["SuperTrend"] = calculate_supertrend_from_ham(
 df["TRIX"] = calculate_trix_from_ham(df["HAM_Kalman"], period=15)
 
 adx_df = calculate_adx_di_from_ham(df["HAM_Kalman"], period=14)
-plus_di_kalman_50 = apply_kalman_filter_custom(
-    adx_df["Plus_DI"].to_numpy(), initial_p=50.0, q_val=0.0005, r_val=0.2
+plus_di_kalman_series = pd.Series(
+    apply_kalman_filter_custom(
+        adx_df["Plus_DI"].to_numpy(), initial_p=50.0, q_val=0.0005, r_val=0.2
+    ),
+    index=df.index,
+    dtype=float,
 )
+# Causal difference: previous bar Kalman Plus_DI minus current bar Kalman Plus_DI
+plus_di_kalman_delta = (plus_di_kalman_series.shift(1) - plus_di_kalman_series).fillna(0.0)
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
@@ -208,7 +214,8 @@ out_df["SuperTrend"] = df["SuperTrend"]
 out_df["TRIX"] = df["TRIX"]
 out_df["ADX"] = adx_df["ADX"]
 out_df["Plus_DI"] = adx_df["Plus_DI"]
-out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
+out_df["Plus_DI_Kalman_50"] = plus_di_kalman_series
+out_df["Plus_DI_Kalman_Delta"] = plus_di_kalman_delta
 out_df["Minus_DI"] = adx_df["Minus_DI"]
 out_df["DI_Diff"] = adx_df["DI_Diff"]
 
@@ -223,11 +230,12 @@ c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
 c5.metric("TRIX", f"{latest['TRIX']:.4f}")
 
-d1, d2, d3, d4, d5 = st.columns(5)
+d1, d2, d3, d4, d5, d6 = st.columns(6)
 d1.metric("ADX", f"{latest['ADX']:.4f}")
 d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
 d3.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d4.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
-d5.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
+d4.metric("Plus_DI_Kalman_Delta", f"{latest['Plus_DI_Kalman_Delta']:.4f}")
+d5.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
+d6.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
