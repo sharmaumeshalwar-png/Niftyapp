@@ -7,10 +7,10 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_Kalman_50",
+    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_RSI_14",
     layout="wide",
 )
-st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_Kalman_50")
+st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI_RSI_14")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -151,22 +151,21 @@ def calculate_adx_di_from_ham(ham_series: pd.Series, period: int = 14) -> pd.Dat
     )
 
 
-def calculate_plus_di_alpha_from_di(
-    plus_di: pd.Series,
-    minus_di: pd.Series,
-    hurst: pd.Series,
-    accel_gain: float = 1.5,
-) -> pd.Series:
-    """Causal regime- and acceleration-weighted Plus_DI score (no lookahead)."""
-    p = pd.Series(plus_di, dtype=float)
-    m = pd.Series(minus_di, dtype=float)
-    h = pd.Series(hurst, dtype=float).clip(0.0, 1.0)
+def calculate_wilder_rsi(series: pd.Series, period: int = 14) -> pd.Series:
+    """Strictly causal Wilder RSI computed on any series (no lookahead)."""
+    s = pd.Series(series, dtype=float)
+    delta = s.diff().fillna(0.0)
+    gain = delta.clip(lower=0.0)
+    loss = (-delta).clip(lower=0.0)
 
-    di_share = p / (p + m + 1e-9)
-    delta_di = p.diff().fillna(0.0)
-    di_accel = delta_di.diff().fillna(0.0)
+    alpha = 1.0 / period
+    avg_gain = gain.ewm(alpha=alpha, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=alpha, adjust=False).mean()
 
-    return p * (0.5 + h) * (2.0 * di_share) + accel_gain * di_accel
+    rs = avg_gain / avg_loss.replace(0.0, np.nan)
+    rsi = 100.0 - (100.0 / (1.0 + rs))
+    rsi = rsi.where(avg_loss != 0.0, np.where(avg_gain > 0.0, 100.0, 50.0))
+    return pd.Series(rsi, index=s.index, dtype=float).fillna(50.0)
 
 
 @st.cache_data(ttl=3600)
@@ -281,12 +280,7 @@ adx_df = calculate_adx_di_from_ham(df["HAM_Kalman"], period=14)
 plus_di_kalman_50 = apply_kalman_filter_custom(
     adx_df["Plus_DI"].to_numpy(), initial_p=50.0, q_val=0.0005, r_val=0.2
 )
-plus_di_alpha = calculate_plus_di_alpha_from_di(
-    adx_df["Plus_DI"],
-    adx_df["Minus_DI"],
-    df["Hurst"],
-    accel_gain=1.5,
-)
+plus_di_rsi_14 = calculate_wilder_rsi(adx_df["Plus_DI"], period=14)
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
@@ -297,7 +291,7 @@ out_df["TRIX"] = df["TRIX"]
 out_df["ADX"] = adx_df["ADX"]
 out_df["Plus_DI"] = adx_df["Plus_DI"]
 out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
-out_df["Plus_DI_Alpha"] = plus_di_alpha
+out_df["Plus_DI_RSI_14"] = plus_di_rsi_14
 out_df["Minus_DI"] = adx_df["Minus_DI"]
 out_df["DI_Diff"] = adx_df["DI_Diff"]
 
@@ -316,7 +310,7 @@ d1, d2, d3, d4, d5, d6 = st.columns(6)
 d1.metric("ADX", f"{latest['ADX']:.4f}")
 d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
 d3.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d4.metric("Plus_DI_Alpha", f"{latest['Plus_DI_Alpha']:.4f}")
+d4.metric("Plus_DI_RSI_14", f"{latest['Plus_DI_RSI_14']:.4f}")
 d5.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
 d6.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
 
