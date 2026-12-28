@@ -137,7 +137,7 @@ def calculate_adx_di_from_ham(ham_series: pd.Series, period: int = 14) -> pd.Dat
     di_diff = plus_di - minus_di
 
     di_sum = (plus_di + minus_di).replace(0.0, np.nan)
-    dx = 100.0 * ((plus_di - minus_di).abs() / di_sum)
+    dx = (100.0 * ((plus_di - minus_di).abs() / di_sum)).fillna(0.0)
     adx = dx.ewm(alpha=alpha, adjust=False).mean().fillna(0.0)
 
     return pd.DataFrame(
@@ -149,6 +149,24 @@ def calculate_adx_di_from_ham(ham_series: pd.Series, period: int = 14) -> pd.Dat
         },
         index=s.index,
     )
+
+
+def calculate_plus_di_alpha_from_di(
+    plus_di: pd.Series,
+    minus_di: pd.Series,
+    hurst: pd.Series,
+    accel_gain: float = 1.5,
+) -> pd.Series:
+    """Causal regime- and acceleration-weighted Plus_DI score (no lookahead)."""
+    p = pd.Series(plus_di, dtype=float)
+    m = pd.Series(minus_di, dtype=float)
+    h = pd.Series(hurst, dtype=float).clip(0.0, 1.0)
+
+    di_share = p / (p + m + 1e-9)
+    delta_di = p.diff().fillna(0.0)
+    di_accel = delta_di.diff().fillna(0.0)
+
+    return p * (0.5 + h) * (2.0 * di_share) + accel_gain * di_accel
 
 
 @st.cache_data(ttl=3600)
@@ -263,6 +281,12 @@ adx_df = calculate_adx_di_from_ham(df["HAM_Kalman"], period=14)
 plus_di_kalman_50 = apply_kalman_filter_custom(
     adx_df["Plus_DI"].to_numpy(), initial_p=50.0, q_val=0.0005, r_val=0.2
 )
+plus_di_alpha = calculate_plus_di_alpha_from_di(
+    adx_df["Plus_DI"],
+    adx_df["Minus_DI"],
+    df["Hurst"],
+    accel_gain=1.5,
+)
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
@@ -273,6 +297,7 @@ out_df["TRIX"] = df["TRIX"]
 out_df["ADX"] = adx_df["ADX"]
 out_df["Plus_DI"] = adx_df["Plus_DI"]
 out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
+out_df["Plus_DI_Alpha"] = plus_di_alpha
 out_df["Minus_DI"] = adx_df["Minus_DI"]
 out_df["DI_Diff"] = adx_df["DI_Diff"]
 
@@ -287,11 +312,12 @@ c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
 c5.metric("TRIX", f"{latest['TRIX']:.4f}")
 
-d1, d2, d3, d4, d5 = st.columns(5)
+d1, d2, d3, d4, d5, d6 = st.columns(6)
 d1.metric("ADX", f"{latest['ADX']:.4f}")
 d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
 d3.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d4.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
-d5.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
+d4.metric("Plus_DI_Alpha", f"{latest['Plus_DI_Alpha']:.4f}")
+d5.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
+d6.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
