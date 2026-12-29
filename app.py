@@ -7,10 +7,10 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + DI_Diff EMA7-EMA14",
+    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI (Non-MA Signals)",
     layout="wide",
 )
-st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + DI_Diff EMA7-EMA14")
+st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI (Non-MA Signals)")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -264,44 +264,55 @@ plus_di_kalman_50 = apply_kalman_filter_custom(
     adx_df["Plus_DI"].to_numpy(), initial_p=50.0, q_val=0.0005, r_val=0.2
 )
 
-di_diff_series = adx_df["DI_Diff"]
-di_diff_ema_7 = di_diff_series.ewm(span=7, adjust=False).mean()
-di_diff_ema_14 = di_diff_series.ewm(span=14, adjust=False).mean()
-di_diff_ema7_minus_ema14 = di_diff_ema_7 - di_diff_ema_14
+# Non-MA causal signals (no lookahead, no Gaussian)
+ham_minus_st = df["HAM_Kalman"] - df["SuperTrend"]
+trix_slope = df["TRIX"].diff().fillna(0.0)
+di_diff_std20 = adx_df["DI_Diff"].rolling(window=20, min_periods=5).std()
+di_diff_z20 = (adx_df["DI_Diff"] / (di_diff_std20 + 1e-10)).fillna(0.0)
+adx_rising = adx_df["ADX"].diff().fillna(0.0) > 0.0
+
+signal_state = np.where(
+    (di_diff_z20 > 0.75) & (ham_minus_st > 0.0) & (trix_slope > 0.0) & adx_rising,
+    "BUY_CONF",
+    np.where(
+        (di_diff_z20 < -0.75) & (ham_minus_st < 0.0) & (trix_slope < 0.0) & adx_rising,
+        "SELL_CONF",
+        "CHOP_SKIP",
+    ),
+)
 
 out_df = pd.DataFrame(index=df.index)
+out_df["Signal_State"] = signal_state
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = df["Hurst"]
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
 out_df["SuperTrend"] = df["SuperTrend"]
+out_df["HAM_Minus_ST"] = ham_minus_st
 out_df["TRIX"] = df["TRIX"]
+out_df["TRIX_Slope"] = trix_slope
 out_df["ADX"] = adx_df["ADX"]
 out_df["Plus_DI"] = adx_df["Plus_DI"]
 out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
 out_df["Minus_DI"] = adx_df["Minus_DI"]
-out_df["DI_Diff"] = di_diff_series
-out_df["DI_Diff_EMA_7"] = di_diff_ema_7
-out_df["DI_Diff_EMA_14"] = di_diff_ema_14
-out_df["DI_Diff_EMA7_Minus_EMA14"] = di_diff_ema7_minus_ema14
+out_df["DI_Diff"] = adx_df["DI_Diff"]
+out_df["DI_Diff_Z20"] = di_diff_z20
 
 out_df = out_df.iloc[::-1]
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 
 latest = out_df.iloc[0]
 c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Close", f"{latest['Close']:.2f}")
-c2.metric("Hurst", f"{latest['Hurst']:.4f}")
-c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
-c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
-c5.metric("TRIX", f"{latest['TRIX']:.4f}")
+c1.metric("Signal_State", str(latest["Signal_State"]))
+c2.metric("HAM_Minus_ST", f"{latest['HAM_Minus_ST']:.4f}")
+c3.metric("TRIX_Slope", f"{latest['TRIX_Slope']:.4f}")
+c4.metric("DI_Diff_Z20", f"{latest['DI_Diff_Z20']:.4f}")
+c5.metric("ADX", f"{latest['ADX']:.4f}")
 
-d1, d2, d3, d4, d5, d6, d7 = st.columns(7)
-d1.metric("ADX", f"{latest['ADX']:.4f}")
-d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
-d3.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d4.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
+d1, d2, d3, d4, d5 = st.columns(5)
+d1.metric("Close", f"{latest['Close']:.2f}")
+d2.metric("Hurst", f"{latest['Hurst']:.4f}")
+d3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
+d4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
 d5.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
-d6.metric("DI_Diff_EMA_7", f"{latest['DI_Diff_EMA_7']:.4f}")
-d7.metric("DI_Diff_EMA7_Minus_EMA14", f"{latest['DI_Diff_EMA7_Minus_EMA14']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
