@@ -7,10 +7,10 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA7-SMA7",
+    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI Double EMA7",
     layout="wide",
 )
-st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA7-SMA7")
+st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI Double EMA7")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -265,9 +265,9 @@ plus_di_kalman_50 = apply_kalman_filter_custom(
 )
 
 plus_di_series = adx_df["Plus_DI"]
-plus_di_ema_7 = plus_di_series.ewm(span=7, adjust=False).mean()
-plus_di_sma_7 = plus_di_series.rolling(window=7, min_periods=1).mean()
-plus_di_ema7_minus_sma7 = plus_di_ema_7 - plus_di_sma_7
+plus_di_ema7_1 = plus_di_series.ewm(span=7, adjust=False).mean()
+plus_di_ema7_2 = plus_di_ema7_1.ewm(span=7, adjust=False).mean()
+plus_di_ema7_minus_ema7_2 = plus_di_ema7_1 - plus_di_ema7_2
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
@@ -278,9 +278,9 @@ out_df["TRIX"] = df["TRIX"]
 out_df["ADX"] = adx_df["ADX"]
 out_df["Plus_DI"] = plus_di_series
 out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
-out_df["Plus_DI_EMA_7"] = plus_di_ema_7
-out_df["Plus_DI_SMA_7"] = plus_di_sma_7
-out_df["Plus_DI_EMA7_Minus_SMA7"] = plus_di_ema7_minus_sma7
+out_df["Plus_DI_EMA7_1"] = plus_di_ema7_1
+out_df["Plus_DI_EMA7_2"] = plus_di_ema7_2
+out_df["Plus_DI_EMA7_Minus_EMA7_2"] = plus_di_ema7_minus_ema7_2
 out_df["Minus_DI"] = adx_df["Minus_DI"]
 out_df["DI_Diff"] = adx_df["DI_Diff"]
 
@@ -295,12 +295,13 @@ c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
 c5.metric("TRIX", f"{latest['TRIX']:.4f}")
 
-d1, d2, d3, d4, d5, d6 = st.columns(6)
+d1, d2, d3, d4, d5, d6, d7 = st.columns(7)
 d1.metric("ADX", f"{latest['ADX']:.4f}")
 d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
 d3.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d4.metric("Plus_DI_EMA7_Minus_SMA7", f"{latest['Plus_DI_EMA7_Minus_SMA7']:.4f}")
-d5.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
-d6.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
+d4.metric("Plus_DI_EMA7_1", f"{latest['Plus_DI_EMA7_1']:.4f}")
+d5.metric("Plus_DI_EMA7_2", f"{latest['Plus_DI_EMA7_2']:.4f}")
+d6.metric("Plus_DI_EMA7_Minus_EMA7_2", f"{latest['Plus_DI_EMA7_Minus_EMA7_2']:.4f}")
+d7.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
