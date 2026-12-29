@@ -7,10 +7,10 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA-SMA",
+    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA7-EMA14",
     layout="wide",
 )
-st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA-SMA")
+st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA7-EMA14")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -265,9 +265,9 @@ plus_di_kalman_50 = apply_kalman_filter_custom(
 )
 
 plus_di_series = adx_df["Plus_DI"]
-plus_di_sma_14 = plus_di_series.rolling(window=14, min_periods=1).mean()
+plus_di_ema_7 = plus_di_series.ewm(span=7, adjust=False).mean()
 plus_di_ema_14 = plus_di_series.ewm(span=14, adjust=False).mean()
-plus_di_ema_minus_sma = plus_di_ema_14 - plus_di_sma_14
+plus_di_ema7_minus_ema14 = plus_di_ema_7 - plus_di_ema_14
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
@@ -278,9 +278,9 @@ out_df["TRIX"] = df["TRIX"]
 out_df["ADX"] = adx_df["ADX"]
 out_df["Plus_DI"] = plus_di_series
 out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
-out_df["Plus_DI_SMA_14"] = plus_di_sma_14
+out_df["Plus_DI_EMA_7"] = plus_di_ema_7
 out_df["Plus_DI_EMA_14"] = plus_di_ema_14
-out_df["Plus_DI_EMA_Minus_SMA"] = plus_di_ema_minus_sma
+out_df["Plus_DI_EMA7_Minus_EMA14"] = plus_di_ema7_minus_ema14
 out_df["Minus_DI"] = adx_df["Minus_DI"]
 out_df["DI_Diff"] = adx_df["DI_Diff"]
 
@@ -299,7 +299,7 @@ d1, d2, d3, d4, d5, d6 = st.columns(6)
 d1.metric("ADX", f"{latest['ADX']:.4f}")
 d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
 d3.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d4.metric("Plus_DI_EMA_Minus_SMA", f"{latest['Plus_DI_EMA_Minus_SMA']:.4f}")
+d4.metric("Plus_DI_EMA7_Minus_EMA14", f"{latest['Plus_DI_EMA7_Minus_EMA14']:.4f}")
 d5.metric("Minus_DI", f"{latest['Minus_DI']:.4f}")
 d6.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
 
