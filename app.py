@@ -7,83 +7,35 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="Causal Kalman Engine (HAM_Kalman)",
+    page_title="EMA 7 vs EMA 7 New",
     layout="wide",
 )
-st.title("Causal Kalman Engine (HAM_Kalman)")
+st.title("EMA 7 vs EMA 7 New")
 
 
-def apply_kalman_filter_custom(
-    data_array, initial_p: float = 0.50, q_val: float = 0.0001, r_val: float = 0.1
-) -> np.ndarray:
-    """Strictly causal 1D Kalman filter (no lookahead, no Gaussian smoothing)."""
-    arr = np.asarray(data_array, dtype=float).flatten()
-    if len(arr) == 0:
-        return np.array([], dtype=float)
+def compute_ema_7_comparison(close_series: pd.Series, window_bars: int = 200) -> pd.DataFrame:
+    """
+    EMA_7: standard causal 7-period EMA on all closed bars.
+    EMA_7_New: rolling-window 7-period EMA (drops oldest bar outside window on each new candle).
+    Diff: EMA_7_New - EMA_7.
+    """
+    s = pd.Series(close_series, dtype=float)
+    ema_7 = s.ewm(span=7, adjust=False).mean()
 
-    x = float(arr[0])
-    p = float(initial_p)
-    filtered = np.empty(len(arr), dtype=float)
+    ema_7_new = pd.Series(np.nan, index=s.index, dtype=float)
+    vals = s.to_numpy()
+    for i in range(window_bars - 1, len(vals)):
+        chunk = pd.Series(vals[i - window_bars + 1 : i + 1])
+        ema_7_new.iloc[i] = chunk.ewm(span=7, adjust=False).mean().iloc[-1]
 
-    for i, z in enumerate(arr):
-        p = p + q_val
-        k = p / (p + r_val)
-        x = x + k * (z - x)
-        p = (1.0 - k) * p
-        filtered[i] = x
-
-    return filtered
-
-
-def calculate_rolling_hurst_vectorized(price_series, window: int = 30) -> np.ndarray:
-    """Causal rolling Hurst exponent (past-only window, no lookahead)."""
-    arr = np.asarray(price_series, dtype=float).flatten()
-    s = pd.Series(arr)
-    log_returns = np.log(s / s.shift(1)).fillna(0.0).to_numpy()
-    hurst_values = np.full(len(arr), 0.5)
-
-    if len(log_returns) < window:
-        return hurst_values
-
-    windows = np.lib.stride_tricks.sliding_window_view(log_returns, window_shape=window)
-    means = np.mean(windows, axis=1, keepdims=True)
-    cum_dev = np.cumsum(windows - means, axis=1)
-
-    r_val = np.ptp(cum_dev, axis=1)
-    s_val = np.std(windows, axis=1, ddof=1) + 1e-10
-    rs_ratio = r_val / s_val
-
-    valid_mask = rs_ratio > 0
-    h_calculated = np.full(len(rs_ratio), 0.5)
-    h_calculated[valid_mask] = np.log(rs_ratio[valid_mask]) / np.log(window)
-
-    hurst_values[window - 1 : window - 1 + len(h_calculated)] = np.clip(
-        h_calculated, 0.0, 1.0
-    )
-    return hurst_values
-
-
-def compute_kalman_momentum(close_series: pd.Series, hurst_series: pd.Series) -> pd.DataFrame:
-    """Causal Kalman baseline, momentum, and Hurst-scaled HAM_Kalman on closed bars."""
-    closed = pd.Series(close_series, dtype=float)
-    hurst = pd.Series(hurst_series, index=closed.index, dtype=float).fillna(0.5)
-
-    close_arr = closed.to_numpy()
-    kalman_base = apply_kalman_filter_custom(
-        close_arr, initial_p=50.0, q_val=0.0005, r_val=0.2
-    )
-    momentum = apply_kalman_filter_custom(
-        close_arr - kalman_base, initial_p=0.50, q_val=0.001, r_val=0.1
-    )
-    ham_kalman = momentum * (hurst.to_numpy() * 2.0)
-
+    diff = ema_7_new - ema_7
     return pd.DataFrame(
         {
-            "Kalman_Base": kalman_base,
-            "Kalman_Momentum": momentum,
-            "HAM_Kalman": ham_kalman,
+            "EMA_7": ema_7,
+            "EMA_7_New": ema_7_new,
+            "Diff": diff,
         },
-        index=closed.index,
+        index=s.index,
     )
 
 
@@ -101,7 +53,9 @@ def fetch_binance_data(start_ts: int, end_ts: int):
             "startTime": current_start,
             "limit": 1000,
         }
-        res = requests.get(endpoint, params=params, headers=headers, timeout=10).json()
+        resp = requests.get(endpoint, params=params, headers=headers, timeout=10)
+        resp.raise_for_status()
+        res = resp.json()
         if not isinstance(res, list) or len(res) == 0:
             break
         all_candles.extend(res)
@@ -119,11 +73,10 @@ def fetch_binance_data(start_ts: int, end_ts: int):
         "CloseTime", "QuoteVolume", "Trades", "TakerBase", "TakerQuote", "Ignore",
     ]
     df_raw = pd.DataFrame(all_candles, columns=cols)
-    num_cols = ["Open", "High", "Low", "Close", "Volume"]
-    df_raw[num_cols] = df_raw[num_cols].astype(float)
-    df_raw["Timestamp"] = pd.to_datetime(df_raw["OpenTime"], unit="ms", utc=True)
-    df_raw.set_index("Timestamp", inplace=True)
-    return df_raw[["Open", "High", "Low", "Close", "Volume"]]
+    df_raw["Close"] = df_raw["Close"].astype(float)
+    df_raw["Close_Time"] = pd.to_datetime(df_raw["CloseTime"], unit="ms", utc=True)
+    df_raw.set_index("Close_Time", inplace=True)
+    return df_raw[["Close"]]
 
 
 @st.cache_data(ttl=3600)
@@ -140,7 +93,9 @@ def fetch_coinbase_data(start_dt: datetime, now_dt: datetime):
             "start": current_start.isoformat(),
             "end": current_end.isoformat(),
         }
-        res = requests.get(endpoint, params=params, headers=headers, timeout=10).json()
+        resp = requests.get(endpoint, params=params, headers=headers, timeout=10)
+        resp.raise_for_status()
+        res = resp.json()
         if isinstance(res, list) and len(res) > 0:
             all_candles.extend(res)
         else:
@@ -153,12 +108,11 @@ def fetch_coinbase_data(start_dt: datetime, now_dt: datetime):
 
     cols = ["time", "Low", "High", "Open", "Close", "Volume"]
     df_raw = pd.DataFrame(all_candles, columns=cols)
-    num_cols = ["Open", "High", "Low", "Close", "Volume"]
-    df_raw[num_cols] = df_raw[num_cols].astype(float)
-    df_raw["Timestamp"] = pd.to_datetime(df_raw["time"], unit="s", utc=True)
-    df_raw.set_index("Timestamp", inplace=True)
+    df_raw["Close"] = df_raw["Close"].astype(float)
+    df_raw["Close_Time"] = pd.to_datetime(df_raw["time"], unit="s", utc=True) + timedelta(hours=1)
+    df_raw.set_index("Close_Time", inplace=True)
     df_raw.sort_index(ascending=True, inplace=True)
-    return df_raw[["Open", "High", "Low", "Close", "Volume"]]
+    return df_raw[["Close"]]
 
 
 def get_robust_2year_hourly() -> pd.DataFrame:
@@ -176,36 +130,23 @@ def get_robust_2year_hourly() -> pd.DataFrame:
     raise ValueError("No candle data returned.")
 
 
+window_bars = st.sidebar.slider("EMA_7_New Rolling Window (bars)", min_value=50, max_value=1000, value=200, step=50)
+
 df = get_robust_2year_hourly()
 df.sort_index(inplace=True)
-df = df[~df.index.duplicated(keep="first")]
+df = df[~df.index.duplicated(keep="last")]
 df = df.iloc[:-1]  # Closed candles only
 df.index = df.index.tz_convert("Asia/Kolkata")
 
-close_series = pd.Series(df["Close"], index=df.index, dtype=float)
-hurst_series = pd.Series(
-    calculate_rolling_hurst_vectorized(close_series.to_numpy(), window=30),
-    index=df.index,
-    dtype=float,
-)
-kalman_df = compute_kalman_momentum(close_series, hurst_series)
-
-out_df = pd.DataFrame(index=df.index)
-out_df["Close"] = close_series
-out_df["Hurst"] = hurst_series
-out_df["Kalman_Base"] = kalman_df["Kalman_Base"]
-out_df["Kalman_Momentum"] = kalman_df["Kalman_Momentum"]
-out_df["HAM_Kalman"] = kalman_df["HAM_Kalman"]
-
-out_df = out_df.iloc[::-1]
+out_df = compute_ema_7_comparison(df["Close"], window_bars=window_bars)
+out_df = out_df.iloc[::-1].copy()
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
+out_df.index.name = "Close_Time"
 
 latest = out_df.iloc[0]
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Close", f"{latest['Close']:.2f}")
-c2.metric("Hurst", f"{latest['Hurst']:.4f}")
-c3.metric("Kalman_Base", f"{latest['Kalman_Base']:.4f}")
-c4.metric("Kalman_Momentum", f"{latest['Kalman_Momentum']:.4f}")
-c5.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
+c1, c2, c3 = st.columns(3)
+c1.metric("EMA_7", f"{latest['EMA_7']:.4f}")
+c2.metric("EMA_7_New", f"{latest['EMA_7_New']:.4f}")
+c3.metric("Diff (New - Normal)", f"{latest['Diff']:.4f}")
 
-st.dataframe(out_df, use_container_width=True, height=650)
+st.dataframe(out_df[["EMA_7", "EMA_7_New", "Diff"]], use_container_width=True, height=650)
