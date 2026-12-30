@@ -253,6 +253,11 @@ momentum = apply_kalman_filter_custom(close_arr - kalman_base, initial_p=0.50, q
 ham_kalman = momentum * (hurst_arr * 2.0)
 
 df["Hurst"] = hurst_arr
+hurst_series = df["Hurst"]
+hurst_ema_7 = hurst_series.ewm(span=7, adjust=False).mean()
+hurst_ema_14 = hurst_series.ewm(span=14, adjust=False).mean()
+hurst_ema7_minus_ema14 = hurst_ema_7 - hurst_ema_14
+
 df["HAM_Kalman"] = ham_kalman
 df["SuperTrend"] = calculate_supertrend_from_ham(
     df["HAM_Kalman"], period=10, multiplier=3.0
@@ -272,6 +277,9 @@ plus_di_ema7_minus_ema14 = plus_di_ema_7 - plus_di_ema_14
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = df["Hurst"]
+out_df["Hurst_EMA_7"] = hurst_ema_7
+out_df["Hurst_EMA_14"] = hurst_ema_14
+out_df["Hurst_EMA7_Minus_EMA14"] = hurst_ema7_minus_ema14
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
 out_df["SuperTrend"] = df["SuperTrend"]
 out_df["TRIX"] = df["TRIX"]
@@ -294,6 +302,11 @@ c2.metric("Hurst", f"{latest['Hurst']:.4f}")
 c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
 c5.metric("TRIX", f"{latest['TRIX']:.4f}")
+
+h1, h2, h3 = st.columns(3)
+h1.metric("Hurst_EMA_7", f"{latest['Hurst_EMA_7']:.4f}")
+h2.metric("Hurst_EMA_14", f"{latest['Hurst_EMA_14']:.4f}")
+h3.metric("Hurst_EMA7_Minus_EMA14", f"{latest['Hurst_EMA7_Minus_EMA14']:.4f}")
 
 d1, d2, d3, d4, d5, d6, d7 = st.columns(7)
 d1.metric("ADX", f"{latest['ADX']:.4f}")
