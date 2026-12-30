@@ -182,15 +182,23 @@ df = df.iloc[:-1]  # Closed candles only
 df.index = df.index.tz_convert("Asia/Kolkata")
 
 plus_di = compute_plus_di(df, period=14)
-out_df = compute_ema_7_on_plus_di(plus_di)
+ema_df = compute_ema_7_on_plus_di(plus_di)
+
+out_df = pd.DataFrame(index=df.index)
+out_df["Close"] = df["Close"].astype(float)
+out_df["EMA_7"] = ema_df["EMA_7"]
+out_df["EMA_7_New"] = ema_df["EMA_7_New"]
+out_df["Diff"] = ema_df["Diff"]
+
 out_df = out_df.iloc[::-1].copy()
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 out_df.index.name = "Close_Time"
 
 latest = out_df.iloc[0]
-c1, c2, c3 = st.columns(3)
-c1.metric("EMA_7 (+DI)", f"{latest['EMA_7']:.4f}")
-c2.metric("EMA_7_New (+DI)", f"{latest['EMA_7_New']:.4f}")
-c3.metric("Diff (New - Normal)", f"{latest['Diff']:.4f}")
+c1, c2, c3, c4 = st.columns(4)
+c1.metric("Close", f"{latest['Close']:.2f}")
+c2.metric("EMA_7 (+DI)", f"{latest['EMA_7']:.4f}")
+c3.metric("EMA_7_New (+DI)", f"{latest['EMA_7_New']:.4f}")
+c4.metric("Diff (New - Normal)", f"{latest['Diff']:.4f}")
 
-st.dataframe(out_df[["EMA_7", "EMA_7_New", "Diff"]], width="stretch", height=650)
+st.dataframe(out_df[["Close", "EMA_7", "EMA_7_New", "Diff"]], width="stretch", height=650)
