@@ -7,32 +7,67 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="EMA 7 vs EMA 7 New",
+    page_title="Plus DI - EMA 7 vs EMA 7 New",
     layout="wide",
 )
-st.title("EMA 7 vs EMA 7 New")
+st.title("Plus DI (+DI) - EMA 7 vs EMA 7 New")
 
 
-def compute_ema_7_comparison(close_series: pd.Series, window_bars: int = 200) -> pd.DataFrame:
+def compute_plus_di(df_ohlc: pd.DataFrame, period: int = 14) -> pd.Series:
+    """Strictly causal Wilder +DI (+DM / TR)."""
+    high = df_ohlc["High"].astype(float)
+    low = df_ohlc["Low"].astype(float)
+    close = df_ohlc["Close"].astype(float)
+
+    up_move = high.diff()
+    down_move = -low.diff()
+
+    plus_dm = pd.Series(
+        np.where((up_move > down_move) & (up_move > 0), up_move, 0.0),
+        index=df_ohlc.index,
+    )
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [
+            high - low,
+            (high - prev_close).abs(),
+            (low - prev_close).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+
+    alpha = 1.0 / period
+    atr = tr.ewm(alpha=alpha, adjust=False).mean()
+    plus_di_smooth = plus_dm.ewm(alpha=alpha, adjust=False).mean()
+
+    plus_di = 100.0 * (plus_di_smooth / atr.replace(0.0, np.nan))
+    return plus_di.fillna(0.0)
+
+
+def compute_ema_7_on_plus_di(plus_di_series: pd.Series) -> pd.DataFrame:
     """
-    EMA_7: standard causal 7-period EMA on all closed bars.
-    EMA_7_New: rolling-window 7-period EMA (drops oldest bar outside window on each new candle).
+    EMA_7: standard causal 7-period EMA on full closed-bar +DI.
+    EMA_7_New: strictly last 7 closed +DI candles ka fresh 7-period EMA.
     Diff: EMA_7_New - EMA_7.
     """
-    s = pd.Series(close_series, dtype=float)
+    s = pd.Series(plus_di_series, dtype=float)
     ema_7 = s.ewm(span=7, adjust=False).mean()
 
-    ema_7_new = pd.Series(np.nan, index=s.index, dtype=float)
     vals = s.to_numpy()
-    for i in range(window_bars - 1, len(vals)):
-        chunk = pd.Series(vals[i - window_bars + 1 : i + 1])
-        ema_7_new.iloc[i] = chunk.ewm(span=7, adjust=False).mean().iloc[-1]
+    ema_7_new = np.full(len(vals), np.nan, dtype=float)
+    window = 7
 
-    diff = ema_7_new - ema_7
+    for i in range(window - 1, len(vals)):
+        chunk = pd.Series(vals[i - window + 1 : i + 1])
+        ema_7_new[i] = chunk.ewm(span=7, adjust=False).mean().iloc[-1]
+
+    ema_7_new_s = pd.Series(ema_7_new, index=s.index)
+    diff = ema_7_new_s - ema_7
+
     return pd.DataFrame(
         {
             "EMA_7": ema_7,
-            "EMA_7_New": ema_7_new,
+            "EMA_7_New": ema_7_new_s,
             "Diff": diff,
         },
         index=s.index,
@@ -73,10 +108,11 @@ def fetch_binance_data(start_ts: int, end_ts: int):
         "CloseTime", "QuoteVolume", "Trades", "TakerBase", "TakerQuote", "Ignore",
     ]
     df_raw = pd.DataFrame(all_candles, columns=cols)
-    df_raw["Close"] = df_raw["Close"].astype(float)
+    for col in ["Open", "High", "Low", "Close", "Volume"]:
+        df_raw[col] = df_raw[col].astype(float)
     df_raw["Close_Time"] = pd.to_datetime(df_raw["CloseTime"], unit="ms", utc=True)
     df_raw.set_index("Close_Time", inplace=True)
-    return df_raw[["Close"]]
+    return df_raw[["Open", "High", "Low", "Close", "Volume"]]
 
 
 @st.cache_data(ttl=3600)
@@ -108,11 +144,12 @@ def fetch_coinbase_data(start_dt: datetime, now_dt: datetime):
 
     cols = ["time", "Low", "High", "Open", "Close", "Volume"]
     df_raw = pd.DataFrame(all_candles, columns=cols)
-    df_raw["Close"] = df_raw["Close"].astype(float)
+    for col in ["Open", "High", "Low", "Close", "Volume"]:
+        df_raw[col] = df_raw[col].astype(float)
     df_raw["Close_Time"] = pd.to_datetime(df_raw["time"], unit="s", utc=True) + timedelta(hours=1)
     df_raw.set_index("Close_Time", inplace=True)
     df_raw.sort_index(ascending=True, inplace=True)
-    return df_raw[["Close"]]
+    return df_raw[["Open", "High", "Low", "Close", "Volume"]]
 
 
 def get_robust_2year_hourly() -> pd.DataFrame:
@@ -130,23 +167,30 @@ def get_robust_2year_hourly() -> pd.DataFrame:
     raise ValueError("No candle data returned.")
 
 
-window_bars = st.sidebar.slider("EMA_7_New Rolling Window (bars)", min_value=50, max_value=1000, value=200, step=50)
+try:
+    df = get_robust_2year_hourly()
+except Exception as exc:
+    st.error(f"Data fetch failed: {exc}")
+    if st.button("Retry Fetch"):
+        st.cache_data.clear()
+        st.rerun()
+    st.stop()
 
-df = get_robust_2year_hourly()
 df.sort_index(inplace=True)
 df = df[~df.index.duplicated(keep="last")]
 df = df.iloc[:-1]  # Closed candles only
 df.index = df.index.tz_convert("Asia/Kolkata")
 
-out_df = compute_ema_7_comparison(df["Close"], window_bars=window_bars)
+plus_di = compute_plus_di(df, period=14)
+out_df = compute_ema_7_on_plus_di(plus_di)
 out_df = out_df.iloc[::-1].copy()
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 out_df.index.name = "Close_Time"
 
 latest = out_df.iloc[0]
 c1, c2, c3 = st.columns(3)
-c1.metric("EMA_7", f"{latest['EMA_7']:.4f}")
-c2.metric("EMA_7_New", f"{latest['EMA_7_New']:.4f}")
+c1.metric("EMA_7 (+DI)", f"{latest['EMA_7']:.4f}")
+c2.metric("EMA_7_New (+DI)", f"{latest['EMA_7_New']:.4f}")
 c3.metric("Diff (New - Normal)", f"{latest['Diff']:.4f}")
 
-st.dataframe(out_df[["EMA_7", "EMA_7_New", "Diff"]], use_container_width=True, height=650)
+st.dataframe(out_df[["EMA_7", "EMA_7_New", "Diff"]], width="stretch", height=650)
