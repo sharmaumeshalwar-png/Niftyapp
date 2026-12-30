@@ -253,11 +253,6 @@ momentum = apply_kalman_filter_custom(close_arr - kalman_base, initial_p=0.50, q
 ham_kalman = momentum * (hurst_arr * 2.0)
 
 df["Hurst"] = hurst_arr
-hurst_series = df["Hurst"]
-hurst_ema_7 = hurst_series.ewm(span=7, adjust=False).mean()
-hurst_ema_14 = hurst_series.ewm(span=14, adjust=False).mean()
-hurst_ema7_minus_ema14 = hurst_ema_7 - hurst_ema_14
-
 df["HAM_Kalman"] = ham_kalman
 df["SuperTrend"] = calculate_supertrend_from_ham(
     df["HAM_Kalman"], period=10, multiplier=3.0
@@ -265,6 +260,11 @@ df["SuperTrend"] = calculate_supertrend_from_ham(
 df["TRIX"] = calculate_trix_from_ham(df["HAM_Kalman"], period=15)
 
 adx_df = calculate_adx_di_from_ham(df["HAM_Kalman"], period=14)
+adx_series = adx_df["ADX"]
+adx_ema_7 = adx_series.ewm(span=7, adjust=False).mean()
+adx_ema_14 = adx_series.ewm(span=14, adjust=False).mean()
+adx_ema7_minus_ema14 = adx_ema_7 - adx_ema_14
+
 plus_di_kalman_50 = apply_kalman_filter_custom(
     adx_df["Plus_DI"].to_numpy(), initial_p=50.0, q_val=0.0005, r_val=0.2
 )
@@ -277,13 +277,13 @@ plus_di_ema7_minus_ema14 = plus_di_ema_7 - plus_di_ema_14
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = df["Hurst"]
-out_df["Hurst_EMA_7"] = hurst_ema_7
-out_df["Hurst_EMA_14"] = hurst_ema_14
-out_df["Hurst_EMA7_Minus_EMA14"] = hurst_ema7_minus_ema14
 out_df["HAM_Kalman"] = df["HAM_Kalman"]
 out_df["SuperTrend"] = df["SuperTrend"]
 out_df["TRIX"] = df["TRIX"]
-out_df["ADX"] = adx_df["ADX"]
+out_df["ADX"] = adx_series
+out_df["ADX_EMA_7"] = adx_ema_7
+out_df["ADX_EMA_14"] = adx_ema_14
+out_df["ADX_EMA7_Minus_EMA14"] = adx_ema7_minus_ema14
 out_df["Plus_DI"] = plus_di_series
 out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
 out_df["Plus_DI_EMA_7"] = plus_di_ema_7
@@ -303,18 +303,16 @@ c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
 c5.metric("TRIX", f"{latest['TRIX']:.4f}")
 
-h1, h2, h3 = st.columns(3)
-h1.metric("Hurst_EMA_7", f"{latest['Hurst_EMA_7']:.4f}")
-h2.metric("Hurst_EMA_14", f"{latest['Hurst_EMA_14']:.4f}")
-h3.metric("Hurst_EMA7_Minus_EMA14", f"{latest['Hurst_EMA7_Minus_EMA14']:.4f}")
-
-d1, d2, d3, d4, d5, d6, d7 = st.columns(7)
+d1, d2, d3, d4, d5, d6, d7, d8, d9, d10 = st.columns(10)
 d1.metric("ADX", f"{latest['ADX']:.4f}")
-d2.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
-d3.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d4.metric("Plus_DI_EMA_7", f"{latest['Plus_DI_EMA_7']:.4f}")
-d5.metric("Plus_DI_EMA_14", f"{latest['Plus_DI_EMA_14']:.4f}")
-d6.metric("Plus_DI_EMA7_Minus_EMA14", f"{latest['Plus_DI_EMA7_Minus_EMA14']:.4f}")
-d7.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
+d2.metric("ADX_EMA_7", f"{latest['ADX_EMA_7']:.4f}")
+d3.metric("ADX_EMA_14", f"{latest['ADX_EMA_14']:.4f}")
+d4.metric("ADX_EMA7_Minus_EMA14", f"{latest['ADX_EMA7_Minus_EMA14']:.4f}")
+d5.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
+d6.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
+d7.metric("Plus_DI_EMA_7", f"{latest['Plus_DI_EMA_7']:.4f}")
+d8.metric("Plus_DI_EMA_14", f"{latest['Plus_DI_EMA_14']:.4f}")
+d9.metric("Plus_DI_EMA7_Minus_EMA14", f"{latest['Plus_DI_EMA7_Minus_EMA14']:.4f}")
+d10.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
 
 st.dataframe(out_df, use_container_width=True, height=650)
