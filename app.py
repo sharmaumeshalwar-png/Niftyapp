@@ -7,10 +7,10 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="HAM Kalman + EMA7-EMA14",
+    page_title="HAM Kalman + Fast HAM Diff + EMA7-EMA14",
     layout="wide",
 )
-st.title("HAM Kalman + EMA7-EMA14")
+st.title("HAM Kalman + Fast HAM Diff + EMA7-EMA14")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -159,12 +159,25 @@ df.index = df.index.tz_convert("Asia/Kolkata")
 
 close_arr = np.asarray(df["Close"], dtype=float).flatten()
 hurst_arr = calculate_rolling_hurst_vectorized(close_arr, window=30)
+hurst_fast_arr = calculate_rolling_hurst_vectorized(close_arr, window=15)
+
+# Standard HAM & HAM_Kalman
 kalman_base = apply_kalman_filter_custom(close_arr, initial_p=50.0, q_val=0.0005, r_val=0.2)
 momentum = apply_kalman_filter_custom(close_arr - kalman_base, initial_p=0.50, q_val=0.001, r_val=0.1)
-
 ham_raw = close_arr - kalman_base
 ham_kalman = momentum * (hurst_arr * 2.0)
 
+# 2x Fast HAM & HAM_Kalman_Fast (2x Q/R responsiveness ratio on base & momentum)
+kalman_base_fast = apply_kalman_filter_custom(close_arr, initial_p=50.0, q_val=0.001, r_val=0.1)
+momentum_fast = apply_kalman_filter_custom(close_arr - kalman_base_fast, initial_p=0.50, q_val=0.002, r_val=0.05)
+ham_fast = close_arr - kalman_base_fast
+ham_kalman_fast = momentum_fast * (hurst_fast_arr * 2.0)
+
+# Differences (Fast - Standard)
+ham_fast_minus_ham = ham_fast - ham_raw
+ham_kalman_fast_minus_ham_kalman = ham_kalman_fast - ham_kalman
+
+# EMA 7, EMA 14, and Diff on HAM_Kalman
 ham_kalman_series = pd.Series(ham_kalman, index=df.index, dtype=float)
 ham_kalman_ema_7 = ham_kalman_series.ewm(span=7, adjust=False).mean()
 ham_kalman_ema_14 = ham_kalman_series.ewm(span=14, adjust=False).mean()
@@ -174,7 +187,11 @@ out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
 out_df["Hurst"] = hurst_arr
 out_df["HAM"] = ham_raw
+out_df["HAM_Fast"] = ham_fast
+out_df["HAM_Fast_Minus_HAM"] = ham_fast_minus_ham
 out_df["HAM_Kalman"] = ham_kalman
+out_df["HAM_Kalman_Fast"] = ham_kalman_fast
+out_df["HAM_Kalman_Fast_Minus_HAM_Kalman"] = ham_kalman_fast_minus_ham_kalman
 out_df["HAM_Kalman_EMA_7"] = ham_kalman_ema_7
 out_df["HAM_Kalman_EMA_14"] = ham_kalman_ema_14
 out_df["HAM_Kalman_EMA7_Minus_EMA14"] = ham_kalman_ema7_minus_ema14
@@ -184,15 +201,18 @@ out_df.index.name = "Time"
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 
 latest = out_df.iloc[0]
-c1, c2, c3, c4 = st.columns(4)
+c1, c2, c3, c4, c5 = st.columns(5)
 c1.metric("Close", f"{latest['Close']:.2f}")
 c2.metric("Hurst", f"{latest['Hurst']:.4f}")
 c3.metric("HAM", f"{latest['HAM']:.4f}")
-c4.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
+c4.metric("HAM_Fast", f"{latest['HAM_Fast']:.4f}")
+c5.metric("HAM_Fast_Minus_HAM", f"{latest['HAM_Fast_Minus_HAM']:.4f}")
 
-e1, e2, e3 = st.columns(3)
-e1.metric("HAM_Kalman_EMA_7", f"{latest['HAM_Kalman_EMA_7']:.4f}")
-e2.metric("HAM_Kalman_EMA_14", f"{latest['HAM_Kalman_EMA_14']:.4f}")
-e3.metric("HAM_Kalman_EMA7_Minus_EMA14", f"{latest['HAM_Kalman_EMA7_Minus_EMA14']:.4f}")
+e1, e2, e3, e4, e5 = st.columns(5)
+e1.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
+e2.metric("HAM_Kalman_Fast", f"{latest['HAM_Kalman_Fast']:.4f}")
+e3.metric("HAM_Kalman_Fast_Minus_HAM_Kalman", f"{latest['HAM_Kalman_Fast_Minus_HAM_Kalman']:.4f}")
+e4.metric("HAM_Kalman_EMA_7", f"{latest['HAM_Kalman_EMA_7']:.4f}")
+e5.metric("HAM_Kalman_EMA7_Minus_EMA14", f"{latest['HAM_Kalman_EMA7_Minus_EMA14']:.4f}")
 
 st.dataframe(out_df, width="stretch", height=650)
