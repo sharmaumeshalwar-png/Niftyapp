@@ -7,10 +7,10 @@ import requests
 import streamlit as st
 
 st.set_page_config(
-    page_title="HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA7-EMA14",
+    page_title="HAM Kalman + EMA7-EMA14",
     layout="wide",
 )
-st.title("HAM Kalman + SuperTrend + TRIX + ADX / DI + Plus_DI EMA7-EMA14")
+st.title("HAM Kalman + EMA7-EMA14")
 
 
 def apply_kalman_filter_custom(data_array, initial_p=0.50, q_val=0.0001, r_val=0.1):
@@ -55,102 +55,6 @@ def calculate_rolling_hurst_vectorized(price_series, window=30):
     return hurst_values
 
 
-def calculate_supertrend_from_ham(
-    ham_series: pd.Series, period: int = 10, multiplier: float = 3.0
-) -> pd.Series:
-    """Causal SuperTrend computed strictly from HAM_Kalman."""
-    ham = pd.Series(ham_series, dtype=float).to_numpy()
-    n = len(ham)
-    if n == 0:
-        return pd.Series(dtype=float)
-
-    tr = np.zeros(n, dtype=float)
-    tr[1:] = np.abs(np.diff(ham))
-    atr = pd.Series(tr).ewm(alpha=1.0 / period, adjust=False).mean().to_numpy()
-
-    basic_upper = ham + multiplier * atr
-    basic_lower = ham - multiplier * atr
-
-    final_upper = np.empty(n, dtype=float)
-    final_lower = np.empty(n, dtype=float)
-    supertrend = np.empty(n, dtype=float)
-    is_bull = np.empty(n, dtype=bool)
-
-    final_upper[0] = basic_upper[0]
-    final_lower[0] = basic_lower[0]
-    is_bull[0] = ham[0] >= 0.0
-    supertrend[0] = final_lower[0] if is_bull[0] else final_upper[0]
-
-    for i in range(1, n):
-        final_upper[i] = (
-            basic_upper[i]
-            if (basic_upper[i] < final_upper[i - 1] or ham[i - 1] > final_upper[i - 1])
-            else final_upper[i - 1]
-        )
-        final_lower[i] = (
-            basic_lower[i]
-            if (basic_lower[i] > final_lower[i - 1] or ham[i - 1] < final_lower[i - 1])
-            else final_lower[i - 1]
-        )
-
-        if is_bull[i - 1]:
-            if ham[i] < final_lower[i]:
-                is_bull[i] = False
-                supertrend[i] = final_upper[i]
-            else:
-                is_bull[i] = True
-                supertrend[i] = final_lower[i]
-        else:
-            if ham[i] > final_upper[i]:
-                is_bull[i] = True
-                supertrend[i] = final_lower[i]
-            else:
-                is_bull[i] = False
-                supertrend[i] = final_upper[i]
-
-    return pd.Series(supertrend, index=ham_series.index, dtype=float)
-
-
-def calculate_trix_from_ham(ham_series: pd.Series, period: int = 15) -> pd.Series:
-    """Causal TRIX computed strictly from HAM_Kalman via triple causal EMA."""
-    s = pd.Series(ham_series, dtype=float)
-    ema1 = s.ewm(span=period, adjust=False).mean()
-    ema2 = ema1.ewm(span=period, adjust=False).mean()
-    ema3 = ema2.ewm(span=period, adjust=False).mean()
-    prev_ema3 = ema3.shift(1).replace(0.0, np.nan)
-    return ((ema3 - prev_ema3) / prev_ema3) * 100.0
-
-
-def calculate_adx_di_from_ham(ham_series: pd.Series, period: int = 14) -> pd.DataFrame:
-    """Causal ADX, Plus_DI, Minus_DI, and DI_Diff computed strictly from HAM_Kalman."""
-    s = pd.Series(ham_series, dtype=float)
-    diff = s.diff().fillna(0.0)
-
-    plus_dm = diff.where(diff > 0.0, 0.0)
-    minus_dm = (-diff).where(diff < 0.0, 0.0)
-    tr = diff.abs()
-
-    alpha = 1.0 / period
-    atr_smooth = tr.ewm(alpha=alpha, adjust=False).mean().replace(0.0, np.nan)
-    plus_di = (100.0 * (plus_dm.ewm(alpha=alpha, adjust=False).mean() / atr_smooth)).fillna(0.0)
-    minus_di = (100.0 * (minus_dm.ewm(alpha=alpha, adjust=False).mean() / atr_smooth)).fillna(0.0)
-    di_diff = plus_di - minus_di
-
-    di_sum = (plus_di + minus_di).replace(0.0, np.nan)
-    dx = (100.0 * ((plus_di - minus_di).abs() / di_sum)).fillna(0.0)
-    adx = dx.ewm(alpha=alpha, adjust=False).mean().fillna(0.0)
-
-    return pd.DataFrame(
-        {
-            "ADX": adx,
-            "Plus_DI": plus_di,
-            "Minus_DI": minus_di,
-            "DI_Diff": di_diff,
-        },
-        index=s.index,
-    )
-
-
 @st.cache_data(ttl=3600)
 def fetch_binance_data(start_ts, end_ts):
     endpoint = "https://api.binance.com/api/v3/klines"
@@ -165,7 +69,9 @@ def fetch_binance_data(start_ts, end_ts):
             "startTime": current_start,
             "limit": 1000,
         }
-        res = requests.get(endpoint, params=params, headers=headers, timeout=10).json()
+        resp = requests.get(endpoint, params=params, headers=headers, timeout=10)
+        resp.raise_for_status()
+        res = resp.json()
         if not isinstance(res, list) or len(res) == 0:
             break
         all_candles.extend(res)
@@ -204,7 +110,9 @@ def fetch_coinbase_data(start_dt, now_dt):
             "start": current_start.isoformat(),
             "end": current_end.isoformat(),
         }
-        res = requests.get(endpoint, params=params, headers=headers, timeout=10).json()
+        resp = requests.get(endpoint, params=params, headers=headers, timeout=10)
+        resp.raise_for_status()
+        res = resp.json()
         if isinstance(res, list) and len(res) > 0:
             all_candles.extend(res)
         else:
@@ -226,15 +134,18 @@ def fetch_coinbase_data(start_dt, now_dt):
 
 
 def get_robust_2year_hourly():
-    now = datetime.now(timezone.utc)
-    start_dt = now - timedelta(days=730)
+    now_hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    start_dt = now_hour - timedelta(days=730)
     try:
-        df = fetch_binance_data(int(start_dt.timestamp() * 1000), int(now.timestamp() * 1000))
+        df = fetch_binance_data(
+            int(start_dt.timestamp() * 1000),
+            int(now_hour.timestamp() * 1000),
+        )
         if df is not None and len(df) >= 5000:
             return df
     except Exception:
         pass
-    df = fetch_coinbase_data(start_dt, now)
+    df = fetch_coinbase_data(start_dt, now_hour)
     if df is not None and len(df) >= 2000:
         return df
     raise ValueError("No candle data returned.")
@@ -250,69 +161,38 @@ close_arr = np.asarray(df["Close"], dtype=float).flatten()
 hurst_arr = calculate_rolling_hurst_vectorized(close_arr, window=30)
 kalman_base = apply_kalman_filter_custom(close_arr, initial_p=50.0, q_val=0.0005, r_val=0.2)
 momentum = apply_kalman_filter_custom(close_arr - kalman_base, initial_p=0.50, q_val=0.001, r_val=0.1)
+
+ham_raw = close_arr - kalman_base
 ham_kalman = momentum * (hurst_arr * 2.0)
 
-df["Hurst"] = hurst_arr
-df["HAM_Kalman"] = ham_kalman
-df["SuperTrend"] = calculate_supertrend_from_ham(
-    df["HAM_Kalman"], period=10, multiplier=3.0
-)
-df["TRIX"] = calculate_trix_from_ham(df["HAM_Kalman"], period=15)
-
-adx_df = calculate_adx_di_from_ham(df["HAM_Kalman"], period=14)
-adx_series = adx_df["ADX"]
-adx_ema_7 = adx_series.ewm(span=7, adjust=False).mean()
-adx_ema_14 = adx_series.ewm(span=14, adjust=False).mean()
-adx_ema7_minus_ema14 = adx_ema_7 - adx_ema_14
-
-plus_di_kalman_50 = apply_kalman_filter_custom(
-    adx_df["Plus_DI"].to_numpy(), initial_p=50.0, q_val=0.0005, r_val=0.2
-)
-
-plus_di_series = adx_df["Plus_DI"]
-plus_di_ema_7 = plus_di_series.ewm(span=7, adjust=False).mean()
-plus_di_ema_14 = plus_di_series.ewm(span=14, adjust=False).mean()
-plus_di_ema7_minus_ema14 = plus_di_ema_7 - plus_di_ema_14
+ham_kalman_series = pd.Series(ham_kalman, index=df.index, dtype=float)
+ham_kalman_ema_7 = ham_kalman_series.ewm(span=7, adjust=False).mean()
+ham_kalman_ema_14 = ham_kalman_series.ewm(span=14, adjust=False).mean()
+ham_kalman_ema7_minus_ema14 = ham_kalman_ema_7 - ham_kalman_ema_14
 
 out_df = pd.DataFrame(index=df.index)
 out_df["Close"] = df["Close"]
-out_df["Hurst"] = df["Hurst"]
-out_df["HAM_Kalman"] = df["HAM_Kalman"]
-out_df["SuperTrend"] = df["SuperTrend"]
-out_df["TRIX"] = df["TRIX"]
-out_df["ADX"] = adx_series
-out_df["ADX_EMA_7"] = adx_ema_7
-out_df["ADX_EMA_14"] = adx_ema_14
-out_df["ADX_EMA7_Minus_EMA14"] = adx_ema7_minus_ema14
-out_df["Plus_DI"] = plus_di_series
-out_df["Plus_DI_Kalman_50"] = plus_di_kalman_50
-out_df["Plus_DI_EMA_7"] = plus_di_ema_7
-out_df["Plus_DI_EMA_14"] = plus_di_ema_14
-out_df["Plus_DI_EMA7_Minus_EMA14"] = plus_di_ema7_minus_ema14
-out_df["Minus_DI"] = adx_df["Minus_DI"]
-out_df["DI_Diff"] = adx_df["DI_Diff"]
+out_df["Hurst"] = hurst_arr
+out_df["HAM"] = ham_raw
+out_df["HAM_Kalman"] = ham_kalman
+out_df["HAM_Kalman_EMA_7"] = ham_kalman_ema_7
+out_df["HAM_Kalman_EMA_14"] = ham_kalman_ema_14
+out_df["HAM_Kalman_EMA7_Minus_EMA14"] = ham_kalman_ema7_minus_ema14
 
 out_df = out_df.iloc[::-1]
+out_df.index.name = "Time"
 out_df.index = out_df.index.strftime("%Y-%m-%d %H:%M IST")
 
 latest = out_df.iloc[0]
-c1, c2, c3, c4, c5 = st.columns(5)
+c1, c2, c3, c4 = st.columns(4)
 c1.metric("Close", f"{latest['Close']:.2f}")
 c2.metric("Hurst", f"{latest['Hurst']:.4f}")
-c3.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
-c4.metric("SuperTrend", f"{latest['SuperTrend']:.4f}")
-c5.metric("TRIX", f"{latest['TRIX']:.4f}")
+c3.metric("HAM", f"{latest['HAM']:.4f}")
+c4.metric("HAM_Kalman", f"{latest['HAM_Kalman']:.4f}")
 
-d1, d2, d3, d4, d5, d6, d7, d8, d9, d10 = st.columns(10)
-d1.metric("ADX", f"{latest['ADX']:.4f}")
-d2.metric("ADX_EMA_7", f"{latest['ADX_EMA_7']:.4f}")
-d3.metric("ADX_EMA_14", f"{latest['ADX_EMA_14']:.4f}")
-d4.metric("ADX_EMA7_Minus_EMA14", f"{latest['ADX_EMA7_Minus_EMA14']:.4f}")
-d5.metric("Plus_DI", f"{latest['Plus_DI']:.4f}")
-d6.metric("Plus_DI_Kalman_50", f"{latest['Plus_DI_Kalman_50']:.4f}")
-d7.metric("Plus_DI_EMA_7", f"{latest['Plus_DI_EMA_7']:.4f}")
-d8.metric("Plus_DI_EMA_14", f"{latest['Plus_DI_EMA_14']:.4f}")
-d9.metric("Plus_DI_EMA7_Minus_EMA14", f"{latest['Plus_DI_EMA7_Minus_EMA14']:.4f}")
-d10.metric("DI_Diff", f"{latest['DI_Diff']:.4f}")
+e1, e2, e3 = st.columns(3)
+e1.metric("HAM_Kalman_EMA_7", f"{latest['HAM_Kalman_EMA_7']:.4f}")
+e2.metric("HAM_Kalman_EMA_14", f"{latest['HAM_Kalman_EMA_14']:.4f}")
+e3.metric("HAM_Kalman_EMA7_Minus_EMA14", f"{latest['HAM_Kalman_EMA7_Minus_EMA14']:.4f}")
 
-st.dataframe(out_df, use_container_width=True, height=650)
+st.dataframe(out_df, width="stretch", height=650)
